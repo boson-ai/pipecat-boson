@@ -275,6 +275,23 @@ but the words.
 - **The API key.** The `repr` of an aiohttp error has the request's headers, so errors are
   reported with `str`. Before 1.13, Pipecat sends their text to the client as it is.
 
+### Avatar output (`pipecat_boson/avatar/`)
+
+- **`playback.py`** — `AvatarPlayback`, a Pipecat-free ledger that keeps each
+  reply's generated, delivered and played audio apart until the avatar's
+  playback receipt arrives. Its channel is injected (open/write/end a reply,
+  clear, receipts), so tests use an in-memory channel.
+- **`api.py`** — the Avatar session API client (`POST`/`DELETE /sessions`, one
+  resource for every room provider via `transport.type`) and the per-session
+  audio WebSocket channel. The module docstring is the wire reference.
+- **`service.py`** — `AvatarAudioOutput` (frame handling over any channel) and
+  `BosonAvatarService` (adds the Daily session lifecycle).
+
+`BosonRealtimeLLMService(audio_playback=...)` is the only coupling: the service
+reports each generated audio frame's response/item identity through
+`track_audio` and delegates interruption truncation to `interrupt()`. Keep
+playback state in the avatar package rather than in the realtime service.
+
 ## Conventions
 
 - `README.md` is the short introduction, and the details are in `docs/realtime.md` and
