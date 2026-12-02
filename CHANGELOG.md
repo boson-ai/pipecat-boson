@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- `voice` is no longer sent unless you set it. `BosonRealtimeLLMService(voice=...)` now defaults to `None`, and `session.update` leaves `audio.output.voice` out, so the session speaks with the Boson Realtime server's default voice. Previously the service sent `"voice": "default"` for every session that did not choose one. Pass `voice="default"` to keep that voice.
+
 ## [0.1.5] - 2026-11-25
 
 ### Changed
