@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- `reasoning_effort` (`"on"` or `"off"`) sets whether a reasoning model such as `higgs-realtime-1.5` thinks before it answers, and `set_reasoning_effort()` changes it during a session. A Pipecat settings update that sets `session_properties.reasoning` is applied too; an OpenAI effort level, which Boson rejects, is dropped with a warning.
+- `image_input_mode` (`"image"` or `"video"`) sets how the images of the conversation are given to the model, and `set_image_input_mode()` changes it during a session. Set `"video"` when a transport delivers camera or screen frames to the service.
+- `input_audio_transcription_keywords` lists words to bias the user transcript toward, and `set_input_audio_transcription_keywords()` replaces the list during a session. A list in the `input_audio_transcription` dictionary (`keywords`, or its alias `keyterms`) is sent as given, and a Pipecat settings update of the transcription keeps the list.
+
+None of the three is sent unless it is set, so sessions that do not use them are unchanged.
+
 ## [0.1.5] - 2026-11-25
 
 ### Changed

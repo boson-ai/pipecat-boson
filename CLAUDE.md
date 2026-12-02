@@ -134,6 +134,12 @@ logged as expected rather than surfaced as an error frame.
   `system` with a 400. Pipecat 1.13 sends a tool's progress updates as system items,
   so `_handle_function_call_result` drops them
   (`accepts_intermediate_function_call_results` is `False`).
+- `reasoning`, `image` and `audio.input.transcription.keywords` are sent only once
+  the application sets them: a model that does not reason, or takes no images,
+  fails the `session.update` for any `reasoning.effort` or `image.input.mode`.
+  Pipecat's models cannot carry `image` or the keyword list, so those change
+  through the service's `set_*` methods, and a Pipecat transcription update keeps
+  the keyword list.
 - Input audio: `session.update` always declares 24 kHz, and `_send_user_audio`
   converts any other rate to it before handing the frame to Pipecat. Pipecat 1.13
   converts input too, but skips a frame that is already 24 kHz, so it never runs twice.

@@ -12,6 +12,8 @@ DEFAULT_OUTPUT_MODALITIES = ["audio"]
 VALID_OUTPUT_MODALITIES = ("text", "audio")
 MAX_OUTPUT_TOKENS_LIMIT = 4096
 SUPPORTED_SEMANTIC_EAGERNESS = ("auto",)
+SUPPORTED_REASONING_EFFORTS = ("on", "off")
+SUPPORTED_IMAGE_INPUT_MODES = ("image", "video")
 
 UNSET = object()
 
@@ -93,15 +95,31 @@ def build_turn_detection(value: Any = UNSET) -> dict[str, Any] | None:
     return turn_detection
 
 
+def build_transcription_keywords(keywords: Any) -> list[str]:
+    """Check a transcription keyword list and return a copy of it.
+
+    Boson fails the ``session.update`` for a list it cannot use, so a value of
+    the wrong shape is refused here. The size limits stay with the server.
+    """
+
+    if isinstance(keywords, str) or not isinstance(keywords, list | tuple):
+        raise ValueError(f"transcription keywords must be a list of strings (got {keywords!r}).")
+    for term in keywords:
+        if not isinstance(term, str) or not term.strip():
+            raise ValueError(f"transcription keywords must be non-blank strings (got {term!r}).")
+    return list(keywords)
+
+
 def build_input_audio_transcription(
     *,
     input_audio_transcription: Any = UNSET,
     model: str = "",
     language: str | None = None,
+    keywords: list[str] | None = None,
 ) -> dict[str, Any] | object:
     """Build the optional input audio transcription payload for session.update."""
 
-    has_convenience_options = any(value is not None and value != "" for value in (model, language))
+    has_convenience_options = any(value is not None and value != "" for value in (model, language, keywords))
     if input_audio_transcription is UNSET and not has_convenience_options:
         return UNSET
     if input_audio_transcription is None and not has_convenience_options:
@@ -114,6 +132,10 @@ def build_input_audio_transcription(
         transcription["model"] = model
     if language is not None:
         transcription["language"] = language
+    if keywords is not None:
+        # Boson rejects a payload that carries the list under both of its names.
+        transcription.pop("keyterms", None)
+        transcription["keywords"] = build_transcription_keywords(keywords)
     return transcription
 
 
@@ -135,6 +157,29 @@ def build_noise_reduction(value: Any = UNSET) -> dict[str, Any] | None | object:
     if isinstance(value, str):
         return {"type": value}
     return dict(value)
+
+
+def build_reasoning(effort: Any = UNSET) -> dict[str, Any] | None | object:
+    """Build Boson's ``reasoning`` payload: omitted, ``None`` for the model's default, or an effort."""
+
+    if effort is UNSET or effort is None:
+        return effort
+    if effort not in SUPPORTED_REASONING_EFFORTS:
+        raise ValueError(
+            f"reasoning effort must be one of {SUPPORTED_REASONING_EFFORTS} (got {effort!r}); "
+            "Boson fails the session.update for any other value, including OpenAI's effort levels."
+        )
+    return {"effort": effort}
+
+
+def build_image_input(mode: Any = UNSET) -> dict[str, Any] | None | object:
+    """Build Boson's ``image`` payload: omitted, ``None`` for the model's default, or an input mode."""
+
+    if mode is UNSET or mode is None:
+        return mode
+    if mode not in SUPPORTED_IMAGE_INPUT_MODES:
+        raise ValueError(f"image input mode must be one of {SUPPORTED_IMAGE_INPUT_MODES} (got {mode!r}).")
+    return {"input": {"mode": mode}}
 
 
 def tool_choice_to_boson(tool_choice: Any) -> Any:
@@ -167,8 +212,14 @@ def build_session_update_payload(
     input_audio_transcription: dict[str, Any] | object,
     input_audio_noise_reduction: dict[str, Any] | None | object,
     truncation: Literal["auto", "disabled"] = "auto",
+    reasoning: dict[str, Any] | None | object = UNSET,
+    image: dict[str, Any] | None | object = UNSET,
 ) -> dict[str, Any]:
-    """Build a complete Boson realtime ``session.update`` client event."""
+    """Build a complete Boson realtime ``session.update`` client event.
+
+    ``reasoning`` and ``image`` are left out unless given: a model that does not
+    reason, or takes no images, fails the update for any value but ``None``.
+    """
 
     audio_input: dict[str, Any] = {
         "format": {"type": "audio/pcm", "rate": SAMPLE_RATE},
@@ -203,4 +254,8 @@ def build_session_update_payload(
     }
     if temperature is not None:
         payload["session"]["temperature"] = temperature
+    if reasoning is not UNSET:
+        payload["session"]["reasoning"] = reasoning
+    if image is not UNSET:
+        payload["session"]["image"] = image
     return payload

@@ -201,6 +201,23 @@ Omitting `input_audio_transcription`, passing `None`, or passing a dictionary
 without a non-empty `model` suppresses client-facing user transcript events.
 Higgs Realtime still understands the audio and can respond.
 
+To help the transcript get domain words right, such as product names and proper
+nouns, pass them as `input_audio_transcription_keywords`:
+
+```python
+llm = BosonRealtimeLLMService(
+    url=os.environ["BOSON_REALTIME_URL"],
+    api_key=os.environ["BOSON_API_KEY"],
+    model=os.environ["BOSON_REALTIME_MODEL"],
+    input_audio_transcription_model="higgs-stt-3.1",
+    input_audio_transcription_keywords=["Boson AI", "Higgs", "Pomelo"],
+)
+```
+
+Call `await llm.set_input_audio_transcription_keywords([...])` to replace the
+list during a session; an empty list clears it. Higgs Realtime rejects a list
+of more than 100 terms, or a term longer than 50 characters.
+
 ## Call Python functions
 
 Declare an async Python function with typed arguments and return its result
@@ -312,6 +329,52 @@ llm = BosonRealtimeLLMService(
 )
 ```
 
+## Turn reasoning on or off
+
+`higgs-realtime-1.5` thinks before it answers. Pass `reasoning_effort="off"` to
+have it answer without reasoning, which shortens the wait for the first audio:
+
+```python
+llm = BosonRealtimeLLMService(
+    url=os.environ["BOSON_REALTIME_URL"],
+    api_key=os.environ["BOSON_API_KEY"],
+    model="higgs-realtime-1.5",
+    reasoning_effort="off",
+)
+```
+
+The values are `"on"` and `"off"`; OpenAI's effort levels are not accepted.
+Call `await llm.set_reasoning_effort("on")` to change it during a session. The
+change applies from the next response, and `None` restores the model's
+default.
+
+Leave `reasoning_effort` out for a model that does not reason, such as
+`higgs-realtime`: it rejects either value, and the session does not start.
+
+## Stream camera or screen frames
+
+When a transport delivers video to the service, Pipecat sends its frames to
+Higgs Realtime as images, at most one a second. Pass `image_input_mode="video"`
+so the model takes them as the frames of a video:
+
+```python
+llm = BosonRealtimeLLMService(
+    url=os.environ["BOSON_REALTIME_URL"],
+    api_key=os.environ["BOSON_API_KEY"],
+    model="higgs-realtime-1.5",
+    image_input_mode="video",
+)
+```
+
+A frame then takes much less context than a picture, and a response sees more
+of the recent frames. The model gets less detail from each one, so keep the
+default when a single picture has to be read closely. Call
+`await llm.set_image_input_mode("video")` to change the mode during a session;
+`None` restores the model's default.
+
+Leave `image_input_mode` out for a model that takes no images, such as
+`higgs-realtime`: it rejects either value, and the session does not start.
+
 ## Use text-only output
 
 Pass `output_modalities=["text"]` when constructing the service. Text-only
@@ -369,8 +432,11 @@ Optional session settings supported by Higgs Realtime:
 | `input_audio_transcription` | Not set | Transcription dictionary. A non-empty `model` enables client-facing user transcript events. |
 | `input_audio_transcription_model` | `""` | Convenience option for the transcription model. |
 | `input_audio_transcription_language` | `None` | Convenience option for the transcription language. |
+| `input_audio_transcription_keywords` | Not set | Words to bias the transcript toward, such as product names. |
 | `input_audio_noise_reduction` | Not set | OpenAI-compatible `{"type": "near_field"}` or `{"type": "far_field"}` input noise reduction setting. The corresponding type string is also accepted. |
 | `truncation` | `"auto"` | `"auto"` enables smart context summarization when the selected model publishes a context limit; `"disabled"` turns it off. |
+| `reasoning_effort` | Not set | `"on"` or `"off"`: whether a reasoning model thinks before it answers. When omitted, the model's default is used. |
+| `image_input_mode` | Not set | `"image"` or `"video"`: how images are given to the model. When omitted, the model's default is used. |
 
 This Pipecat integration sends and receives 24 kHz PCM audio. Input audio at any
 other rate, such as Pipecat's default 16 kHz, is converted to 24 kHz before it is sent.

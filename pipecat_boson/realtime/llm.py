@@ -58,11 +58,15 @@ from .append_relay import BosonMessagesAppendIntent
 from .config import (
     DEFAULT_TURN_DETECTION,
     SAMPLE_RATE,
+    SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_SEMANTIC_EAGERNESS,
     UNSET,
+    build_image_input,
     build_input_audio_transcription,
     build_noise_reduction,
+    build_reasoning,
     build_session_update_payload,
+    build_transcription_keywords,
     build_turn_detection,
     input_audio_transcription_enabled,
     normalize_ws_url,
@@ -176,8 +180,11 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         input_audio_transcription: Any = UNSET,
         input_audio_transcription_model: str = "",
         input_audio_transcription_language: str | None = None,
+        input_audio_transcription_keywords: list[str] | None = None,
         input_audio_noise_reduction: Any = UNSET,
         truncation: Literal["auto", "disabled"] = "auto",
+        reasoning_effort: Literal["on", "off"] | None = None,
+        image_input_mode: Literal["image", "video"] | None = None,
         query_params: dict[str, str] | None = None,
         **kwargs,
     ) -> None:
@@ -203,8 +210,18 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                 transcript events.
             input_audio_transcription_model: Convenience transcription model.
             input_audio_transcription_language: Convenience transcription language.
+            input_audio_transcription_keywords: Words to bias the transcript
+                toward, such as product names. Omit it to send no list.
             input_audio_noise_reduction: Optional noise reduction config or type.
             truncation: Boson input truncation mode, ``"auto"`` or ``"disabled"``.
+            reasoning_effort: ``"on"`` or ``"off"``: whether a reasoning model
+                thinks before it answers. Omit it to use the model's default. A
+                model that does not reason rejects either value.
+            image_input_mode: ``"image"`` or ``"video"``: how the images of the
+                conversation are given to the model. Set ``"video"`` when the
+                images are the frames of a camera or a screen. Omit it to use
+                the model's default. A model that takes no images rejects
+                either value.
             query_params: Optional query parameters to merge into ``url``.
             **kwargs: Additional arguments passed to Pipecat's OpenAI realtime
                 base service.
@@ -216,8 +233,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             input_audio_transcription=input_audio_transcription,
             model=input_audio_transcription_model,
             language=input_audio_transcription_language,
+            keywords=input_audio_transcription_keywords,
         )
         noise_reduction_config = build_noise_reduction(input_audio_noise_reduction)
+        # None is "not set" for a caller, and UNSET keeps the field off the wire.
+        reasoning_config = build_reasoning(UNSET if reasoning_effort is None else reasoning_effort)
+        image_config = build_image_input(UNSET if image_input_mode is None else image_input_mode)
 
         # Pipecat's OpenAI service uses False, not None, to select local/manual
         # turn handling. Boson receives None on the wire when server VAD is
@@ -279,6 +300,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_input_audio_transcription = transcription_config
         self._boson_input_audio_noise_reduction = noise_reduction_config
         self._boson_truncation = truncation
+        self._boson_reasoning = reasoning_config
+        self._boson_image = image_config
         self._boson_input_resampler: Any = None
         self._boson_input_resampler_rate: int | None = None
         self._boson_input_leftover = b""
@@ -553,9 +576,56 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             input_audio_transcription=self._boson_input_audio_transcription,
             input_audio_noise_reduction=self._boson_input_audio_noise_reduction,
             truncation=self._boson_truncation,
+            reasoning=self._boson_reasoning,
+            image=self._boson_image,
         )
         logger.debug(f"Sending Boson session.update with tools={_tool_names(tools)}")
         await self.send_client_event(payload)
+
+    async def set_reasoning_effort(self, effort: Literal["on", "off"] | None) -> None:
+        """Switch a reasoning model's thinking on or off, from the next response.
+
+        Args:
+            effort: ``"on"`` or ``"off"``. ``None`` restores the model's default.
+
+        Raises:
+            ValueError: If ``effort`` is any other value.
+        """
+
+        self._boson_reasoning = build_reasoning(effort)
+        await self._send_session_update()
+
+    async def set_image_input_mode(self, mode: Literal["image", "video"] | None) -> None:
+        """Change how the images of the conversation are given to the model, from the next response.
+
+        Args:
+            mode: ``"image"`` or ``"video"``. ``None`` restores the model's default.
+
+        Raises:
+            ValueError: If ``mode`` is any other value.
+        """
+
+        self._boson_image = build_image_input(mode)
+        await self._send_session_update()
+
+    async def set_input_audio_transcription_keywords(self, keywords: list[str]) -> None:
+        """Replace the words the transcript is biased toward.
+
+        Args:
+            keywords: The new list. An empty list clears it.
+
+        Raises:
+            ValueError: If ``keywords`` is not a list of non-blank strings.
+        """
+
+        keywords = build_transcription_keywords(keywords)
+        current = self._boson_input_audio_transcription
+        transcription = dict(current) if isinstance(current, dict) else {}
+        # Boson rejects a payload that carries the list under both of its names.
+        transcription.pop("keyterms", None)
+        transcription["keywords"] = keywords
+        self._boson_input_audio_transcription = transcription
+        await self._send_session_update()
 
     async def _update_settings(self, delta):
         update = delta.session_properties
@@ -1221,6 +1291,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             self._boson_tool_choice = session_properties.tool_choice
         if session_properties.max_output_tokens is not None:
             self._boson_max_output_tokens = session_properties.max_output_tokens
+        if _field_was_set(session_properties, "reasoning"):
+            self._boson_reasoning = _reasoning_from_pipecat(session_properties.reasoning, self._boson_reasoning)
         if session_properties.audio and session_properties.audio.output:
             output = session_properties.audio.output
             if output.voice is not None:
@@ -1251,11 +1323,13 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                 self._boson_turn_detection = merged
             if _field_was_set(audio_input, "transcription"):
                 transcription = _dump_model(audio_input.transcription)
-                self._boson_input_audio_transcription = (
-                    build_input_audio_transcription(input_audio_transcription=transcription)
-                    if isinstance(transcription, dict)
-                    else transcription
-                )
+                if isinstance(transcription, dict):
+                    # Pipecat's model has no keyword list, so keep the one in force.
+                    transcription = {
+                        **_transcription_keywords(self._boson_input_audio_transcription),
+                        **build_input_audio_transcription(input_audio_transcription=transcription),
+                    }
+                self._boson_input_audio_transcription = transcription
             if _field_was_set(audio_input, "noise_reduction"):
                 self._boson_input_audio_noise_reduction = _dump_model(audio_input.noise_reduction)
 
@@ -1296,6 +1370,33 @@ def _drop_unsupported_eagerness(turn_detection: dict[str, Any] | None) -> dict[s
     sanitized = dict(turn_detection)
     sanitized.pop("eagerness")
     return sanitized
+
+
+def _reasoning_from_pipecat(value: Any, current: dict[str, Any] | None | object) -> dict[str, Any] | None | object:
+    """The Boson ``reasoning`` payload for a Pipecat ``Reasoning`` update.
+
+    Pipecat's model offers OpenAI's effort levels, which Boson fails the
+    ``session.update`` for. Dropping one keeps a live session alive.
+    """
+
+    effort = getattr(value, "effort", None)
+    if effort is None:
+        return None
+    if effort not in SUPPORTED_REASONING_EFFORTS:
+        logger.warning(
+            f"Boson realtime API accepts only a reasoning effort of {SUPPORTED_REASONING_EFFORTS}; "
+            f"dropping effort={effort!r} from the settings update."
+        )
+        return current
+    return {"effort": effort}
+
+
+def _transcription_keywords(transcription: Any) -> dict[str, Any]:
+    """The keyword list of a transcription payload, under the name it was given."""
+
+    if not isinstance(transcription, dict):
+        return {}
+    return {name: transcription[name] for name in ("keywords", "keyterms") if name in transcription}
 
 
 def _turn_detection_fields(value: Any) -> dict[str, Any]:
