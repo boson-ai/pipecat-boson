@@ -61,7 +61,7 @@ from pipecat_boson.realtime import (
     BosonRealtimeLLMService,
 )
 from pipecat_boson.realtime._compat import HANDLE_CONTEXT_TAKES_DIRECTION, SENTENCE_TEXT, forget_answered_call
-from pipecat_boson.realtime.config import DEFAULT_TURN_DETECTION, SAMPLE_RATE
+from pipecat_boson.realtime.config import DEFAULT_TURN_DETECTION, SAMPLE_RATE, validate_image_data_uri
 
 
 # pipecat-ai >= 1.8.0 gives run_test() a 1-second default budget for the pipeline
@@ -390,6 +390,32 @@ async def test_an_added_image_is_reported_by_its_item_id():
 
     assert created == [item_id]
     assert service.pushed == []
+
+
+@pytest.mark.asyncio
+async def test_a_transport_video_frame_goes_to_boson_as_a_jpeg_image_at_most_once_a_second():
+    # The service has no video code: Pipecat's _send_user_video sends the frames a transport delivers.
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = FakeWebSocket()
+    frame = InputImageRawFrame(image=bytes([220, 20, 20]) * 4, size=(2, 2), format="RGB")
+
+    await service.process_frame(frame, FrameDirection.DOWNSTREAM)
+    await service.process_frame(frame, FrameDirection.DOWNSTREAM)  # within a second: dropped
+    service._last_sent_time -= 1.0  # Pipecat's throttle clock: a second later
+    await service.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+    assert [payload["type"] for payload in service.sent] == ["conversation.item.create"] * 2
+    item = service.sent[0]["item"]
+    assert (item["type"], item["role"]) == ("message", "user")
+    [part] = item["content"]
+    # The fields the live server accepted on 2026-12-03; Boson ignores detail.
+    assert set(part) <= {"type", "image_url", "detail"}
+    assert part["type"] == "input_image"
+    assert part["image_url"].startswith("data:image/jpeg;base64,")
+    validate_image_data_uri(part["image_url"])
+    assert base64.b64decode(part["image_url"].split(",", 1)[1])[:2] == b"\xff\xd8"  # JPEG start of image
+    # A frame starts no response: the user asks out loud.
+    assert not service._boson_pending_response_client_event_ids
 
 
 @pytest.mark.asyncio
