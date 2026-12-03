@@ -36,7 +36,7 @@ HANDLE_CONTEXT_TAKES_DIRECTION = "direction" in inspect.signature(OpenAIRealtime
 USER_AGGREGATOR_FORWARDS_APPENDS = hasattr(LLMUserAggregator, "_realtime_handle_messages_append")
 
 # pipecat-ai 1.17 made cancelling one call public, replacing _cancel_function_calls_by_tool_call_id.
-_CANCEL_ONE_CALL = (
+_CANCEL_ONE_CALL_METHOD = (
     "cancel_function_call"
     if hasattr(OpenAIRealtimeLLMService, "cancel_function_call")
     else "_cancel_function_calls_by_tool_call_id"
@@ -62,7 +62,7 @@ async def resolved(value: Any) -> Any:
 async def cancel_function_call(service: Any, tool_call_id: str) -> None:
     """Cancel one of ``service``'s running tool calls by id, without asking the LLM for a reply."""
 
-    await getattr(service, _CANCEL_ONE_CALL)(tool_call_id)
+    await getattr(service, _CANCEL_ONE_CALL_METHOD)(tool_call_id)
 
 
 def forget_answered_call(service: Any, tool_call_id: str) -> None:

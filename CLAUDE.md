@@ -164,7 +164,7 @@ logged as expected rather than surfaced as an error frame.
 - Function tools carry Boson's `timeout_sec` and `cancellable`, which only an
   asynchronous model (`higgs-realtime-1.5`) applies. They come from Pipecat's
   `timeout_secs` / `cancellable_by_llm`, read at registration by
-  `_claim_tool_options`, which also clears Pipecat's copies; `__init__` takes
+  `_move_tool_options_to_boson`, which also clears Pipecat's copies; `__init__` takes
   `function_call_timeout_secs` and `enable_async_tool_cancellation` out of the
   kwargs. So Pipecat's tool timer and its `cancel_<tool>` tools never start, on
   any model: Boson times the call out (and still takes a late result), and

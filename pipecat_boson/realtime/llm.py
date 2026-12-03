@@ -258,7 +258,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         session_tools = None if tools is UNSET else tools
         # Boson times tool calls out and offers its own cancel_task: Pipecat's timer and cancel tools must stay off.
         default_tool_timeout = kwargs.pop("function_call_timeout_secs", None)
-        cancel_async_tools = kwargs.pop("enable_async_tool_cancellation", False)
+        enable_async_tool_cancellation = kwargs.pop("enable_async_tool_cancellation", False)
         settings = self.Settings(
             model=model,
             system_instruction=instructions,
@@ -343,7 +343,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_tts_started = False
         # Per registered name (None is the catch-all): the registry entry, and the Boson fields its options ask for.
         self._boson_tool_options: dict[str | None, tuple[Any, dict[str, Any]]] = {}
-        self._boson_cancel_async_tools = cancel_async_tools
+        self._boson_enable_async_tool_cancellation = enable_async_tool_cancellation
         self._boson_default_tool_timeout: float | None = default_tool_timeout
 
         if session_tools is not None:
@@ -475,22 +475,22 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         """
 
         super().register_function(*args, **kwargs)
-        self._claim_registered_tool_options()
+        self._after_tool_registered()
 
     def _register_direct_function(self, *args, **kwargs) -> None:
         super()._register_direct_function(*args, **kwargs)
-        self._claim_registered_tool_options()
+        self._after_tool_registered()
 
-    def _claim_registered_tool_options(self) -> None:
-        """Claim a registration's options, and send them to Boson when they change on a live session."""
+    def _after_tool_registered(self) -> None:
+        """Move a new registration's options to Boson, and send them when they change on a live session."""
 
         before = {name: fields for name, (_, fields) in self._boson_tool_options.items() if fields}
-        after = {name: fields for name, fields in self._claim_tool_options().items() if fields}
+        after = {name: fields for name, fields in self._move_tool_options_to_boson().items() if fields}
         if after != before and self._websocket is not None:
             # Pipecat's timer is now off, and Boson learns a tool's options only from a session.update.
             self.create_task(self._send_session_update())
 
-    def _claim_tool_options(self) -> dict[str | None, dict[str, Any]]:
+    def _move_tool_options_to_boson(self) -> dict[str | None, dict[str, Any]]:
         """Move new registrations' options to Boson, clearing Pipecat's copies so its timer and cancel tools stay off.
 
         Returns the Boson fields of each registered tool by name (``None`` is the catch-all handler).
@@ -498,19 +498,19 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
 
         options = {}
         for name, item in self._functions.items():
-            claimed = self._boson_tool_options.get(name)
-            if claimed is None or claimed[0] is not item:
+            entry = self._boson_tool_options.get(name)
+            if entry is None or entry[0] is not item:
                 # Pipecat's rule for enable_async_tool_cancellation: every async tool is cancellable.
                 cancellable = getattr(item, "cancellable_by_llm", False) or (
-                    self._boson_cancel_async_tools and not item.cancel_on_interruption
+                    self._boson_enable_async_tool_cancellation and not item.cancel_on_interruption
                 )
                 fields = boson_tool_fields(
                     timeout_secs=item.timeout_secs or self._boson_default_tool_timeout, cancellable=cancellable
                 )
-                claimed = (item, fields)
+                entry = (item, fields)
                 item.timeout_secs = None
                 item.cancellable_by_llm = False
-            options[name] = claimed
+            options[name] = entry
         self._boson_tool_options = options
         return {name: fields for name, (_, fields) in options.items()}
 
@@ -671,8 +671,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             if llm_invocation_params["system_instruction"]:
                 instructions = llm_invocation_params["system_instruction"]
 
-        # Claimed here too: Pipecat adds its built-in tools to the registry without registering them.
-        tools = with_boson_tool_fields(tools, self._claim_tool_options())
+        # Moved here too: Pipecat adds its built-in tools to the registry without registering them.
+        tools = with_boson_tool_fields(tools, self._move_tool_options_to_boson())
 
         payload = build_session_update_payload(
             event_id=f"session_update_{uuid.uuid4().hex}",
