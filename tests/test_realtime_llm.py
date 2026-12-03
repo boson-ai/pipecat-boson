@@ -3243,3 +3243,170 @@ async def test_relay_pipeline_run_llm_false_syncs_without_response():
     after = service.sent[before:]
     assert [event["type"] for event in after] == ["conversation.item.create"]
     assert after[0]["item"]["content"][0]["text"] == "For reference, my order number is 42."
+
+
+@pytest.mark.asyncio
+async def test_session_update_omits_reasoning_image_and_keywords_unless_set():
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._send_session_update()
+
+    session = service.sent[-1]["session"]
+    assert "reasoning" not in session
+    assert "image" not in session
+    assert session["audio"]["input"]["transcription"] == {"model": "higgs-stt-3.1"}
+
+
+@pytest.mark.asyncio
+async def test_session_update_sends_the_configured_reasoning_image_mode_and_keywords():
+    service = CapturingBosonRealtimeLLMService(
+        reasoning_effort="off",
+        image_input_mode="video",
+        input_audio_transcription_model="higgs-stt-3.1",
+        input_audio_transcription_keywords=["Boson AI", "Higgs"],
+    )
+
+    await service._send_session_update()
+
+    session = service.sent[-1]["session"]
+    assert session["reasoning"] == {"effort": "off"}
+    assert session["image"] == {"input": {"mode": "video"}}
+    assert session["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "keywords": ["Boson AI", "Higgs"],
+    }
+    assert service.user_transcription_enabled is True
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"reasoning_effort": "low"},
+        {"image_input_mode": "frames"},
+        {"input_audio_transcription_keywords": "Higgs"},
+    ],
+)
+def test_constructor_rejects_session_values_boson_cannot_accept(kwargs):
+    with pytest.raises(ValueError):
+        CapturingBosonRealtimeLLMService(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_set_reasoning_effort_sends_a_session_update():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service.set_reasoning_effort("off")
+
+    assert service.sent[-1]["type"] == "session.update"
+    assert service.sent[-1]["session"]["reasoning"] == {"effort": "off"}
+
+    await service.set_reasoning_effort(None)
+
+    assert service.sent[-1]["session"]["reasoning"] is None
+
+    with pytest.raises(ValueError):
+        await service.set_reasoning_effort("high")
+    assert len(service.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_set_image_input_mode_sends_a_session_update():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service.set_image_input_mode("video")
+
+    assert service.sent[-1]["type"] == "session.update"
+    assert service.sent[-1]["session"]["image"] == {"input": {"mode": "video"}}
+
+    await service.set_image_input_mode(None)
+
+    assert service.sent[-1]["session"]["image"] is None
+
+    with pytest.raises(ValueError):
+        await service.set_image_input_mode("frames")
+    assert len(service.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_set_input_audio_transcription_keywords_replaces_the_list():
+    service = CapturingBosonRealtimeLLMService(
+        input_audio_transcription={"model": "higgs-stt-3.1", "language": "en", "keyterms": ["Pomelo"]},
+    )
+
+    await service.set_input_audio_transcription_keywords(["Higgs"])
+
+    assert service.sent[-1]["type"] == "session.update"
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "language": "en",
+        "keywords": ["Higgs"],
+    }
+
+    await service.set_input_audio_transcription_keywords([])
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"]["keywords"] == []
+
+    with pytest.raises(ValueError):
+        await service.set_input_audio_transcription_keywords([""])
+    assert len(service.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_set_input_audio_transcription_keywords_works_without_a_transcription_model():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service.set_input_audio_transcription_keywords(["Higgs"])
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {"keywords": ["Higgs"]}
+    assert service.user_transcription_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_keeps_the_keyword_list():
+    service = CapturingBosonRealtimeLLMService(
+        input_audio_transcription_model="higgs-stt-3.1",
+        input_audio_transcription_keywords=["Higgs"],
+    )
+
+    await service._update_settings(
+        service.Settings(
+            session_properties=events.SessionProperties(
+                audio=events.AudioConfiguration(
+                    input=events.AudioInput(
+                        transcription=events.InputAudioTranscription(model="higgs-stt-3.1", language="ja")
+                    )
+                )
+            ),
+        )
+    )
+
+    # Pipecat's transcription model has no keyword list; a reconnect resends this payload.
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "language": "ja",
+        "keywords": ["Higgs"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_pipecat_reasoning_settings_update_reaches_boson():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._update_settings(
+        service.Settings(session_properties=events.SessionProperties(reasoning=events.Reasoning(effort="off")))
+    )
+
+    assert service.sent[-1]["session"]["reasoning"] == {"effort": "off"}
+
+    # OpenAI's levels fail the session.update on Boson: the effort in force stays.
+    await service._update_settings(
+        service.Settings(session_properties=events.SessionProperties(reasoning=events.Reasoning(effort="low")))
+    )
+
+    assert service.sent[-1]["session"]["reasoning"] == {"effort": "off"}
+
+    await service._update_settings(
+        service.Settings(session_properties=events.SessionProperties(reasoning=None, tool_choice="none"))
+    )
+
+    assert service.sent[-1]["session"]["reasoning"] is None

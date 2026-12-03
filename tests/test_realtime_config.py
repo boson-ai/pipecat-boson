@@ -9,8 +9,10 @@ from pipecat_boson.realtime.config import (
     SAMPLE_RATE,
     SUPPORTED_SEMANTIC_EAGERNESS,
     UNSET,
+    build_image_input,
     build_input_audio_transcription,
     build_noise_reduction,
+    build_reasoning,
     build_session_update_payload,
     build_turn_detection,
     input_audio_transcription_enabled,
@@ -238,6 +240,92 @@ def test_build_session_update_payload_declares_24k_input_and_output():
     audio = payload["session"]["audio"]
     assert audio["input"]["format"] == {"type": "audio/pcm", "rate": SAMPLE_RATE}
     assert audio["output"]["format"] == {"type": "audio/pcm", "rate": SAMPLE_RATE}
+
+
+PAYLOAD_KWARGS = {
+    "event_id": "evt_1",
+    "model": "higgs-realtime-1.5",
+    "voice": "default",
+    "instructions": "Be brief.",
+    "output_modalities": ["audio"],
+    "temperature": None,
+    "max_output_tokens": "inf",
+    "tool_choice": "auto",
+    "tools": None,
+    "speed": 1.0,
+    "turn_detection": None,
+    "input_audio_transcription": UNSET,
+    "input_audio_noise_reduction": UNSET,
+}
+
+
+def test_build_input_audio_transcription_adds_the_keyword_list():
+    assert build_input_audio_transcription(model="higgs-stt-3.1", keywords=["Boson AI", "Higgs"]) == {
+        "model": "higgs-stt-3.1",
+        "keywords": ["Boson AI", "Higgs"],
+    }
+    # An empty list is a value: it clears the list on the server.
+    assert build_input_audio_transcription(keywords=[]) == {"keywords": []}
+
+
+def test_build_input_audio_transcription_keeps_a_keyword_list_in_the_payload():
+    payload = {"model": "higgs-stt-3.1", "keyterms": ["Pomelo"]}
+
+    assert build_input_audio_transcription(input_audio_transcription=payload) == payload
+
+
+def test_build_input_audio_transcription_keywords_replace_the_alias_in_the_payload():
+    # Boson fails a session.update that carries both names.
+    assert build_input_audio_transcription(
+        input_audio_transcription={"model": "higgs-stt-3.1", "keyterms": ["Pomelo"]},
+        keywords=["Higgs"],
+    ) == {"model": "higgs-stt-3.1", "keywords": ["Higgs"]}
+
+
+@pytest.mark.parametrize("keywords", ["Higgs", [""], ["Higgs", "  "], ["Higgs", 3], {"Higgs": 1}])
+def test_build_input_audio_transcription_rejects_keywords_boson_cannot_use(keywords):
+    with pytest.raises(ValueError):
+        build_input_audio_transcription(keywords=keywords)
+
+
+def test_build_reasoning_accepts_only_on_and_off():
+    assert build_reasoning() is UNSET
+    assert build_reasoning(None) is None
+    assert build_reasoning("on") == {"effort": "on"}
+    assert build_reasoning("off") == {"effort": "off"}
+    with pytest.raises(ValueError):
+        build_reasoning("low")
+
+
+def test_build_image_input_accepts_only_image_and_video():
+    assert build_image_input() is UNSET
+    assert build_image_input(None) is None
+    assert build_image_input("image") == {"input": {"mode": "image"}}
+    assert build_image_input("video") == {"input": {"mode": "video"}}
+    with pytest.raises(ValueError):
+        build_image_input("frames")
+
+
+def test_build_session_update_payload_omits_reasoning_and_image_unless_given():
+    session = build_session_update_payload(**PAYLOAD_KWARGS)["session"]
+
+    assert "reasoning" not in session
+    assert "image" not in session
+
+
+def test_build_session_update_payload_carries_reasoning_and_image():
+    session = build_session_update_payload(
+        reasoning={"effort": "off"}, image={"input": {"mode": "video"}}, **PAYLOAD_KWARGS
+    )["session"]
+
+    assert session["reasoning"] == {"effort": "off"}
+    assert session["image"] == {"input": {"mode": "video"}}
+
+    # None goes on the wire as null, which restores the model's default.
+    cleared = build_session_update_payload(reasoning=None, image=None, **PAYLOAD_KWARGS)["session"]
+
+    assert cleared["reasoning"] is None
+    assert cleared["image"] is None
 
 
 @pytest.mark.parametrize(
