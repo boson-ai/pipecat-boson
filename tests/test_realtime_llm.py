@@ -2598,6 +2598,42 @@ async def test_the_catch_all_handlers_options_reach_the_tools_it_runs():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancellable_by", ["tool option", "enable_async_tool_cancellation"])
+async def test_boson_gets_no_cancel_tools_or_cancel_text_from_pipecat(cancellable_by):
+    # Boson gives the model its own cancel_task for a cancellable tool. Pipecat's cancel tools would be a second
+    # way, and with a context that advertises no tools they were the only tools Boson was offered.
+    flag = {"enable_async_tool_cancellation": True} if cancellable_by != "tool option" else {}
+
+    @tool_options(cancel_on_interruption=False)
+    async def background_lookup(params, query: str = "") -> None:
+        """Look something up in the background.
+
+        Args:
+            query: What to look up.
+        """
+
+    service = PipelineBosonService(tools=[slow_lookup, background_lookup, weather_tool], **flag)
+    context = LLMContext([{"role": "user", "content": "Look something up."}])
+
+    async with running_pipeline(service, context):
+        pass
+
+    session = [message for message in service.sent if message["type"] == "session.update"][-1]["session"]
+    tools = {tool["name"]: tool for tool in session["tools"]}
+    assert sorted(tools) == ["background_lookup", "slow_lookup", "weather_tool"]
+    # The flag is Pipecat's way to make every async tool (cancel_on_interruption=False) cancellable.
+    assert boson_fields(tools["slow_lookup"]) == {
+        "timeout_sec": 30,
+        **({"cancellable": True} if flag else {}),
+        **_CANCELLABLE_FIELD,
+    }
+    assert boson_fields(tools["background_lookup"]) == ({"cancellable": True} if flag else {})
+    assert boson_fields(tools["weather_tool"]) == {}
+    assert "ASYNC TOOL CANCELLATION" not in session["instructions"]
+    assert registered_tool_names(service) == ["background_lookup", "slow_lookup", "weather_tool"]
+
+
+@pytest.mark.asyncio
 async def test_options_registered_mid_session_are_sent_to_boson_at_once():
     # Pipecat's timer is off, so until Boson has the timeout the call would have none.
     schema = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])

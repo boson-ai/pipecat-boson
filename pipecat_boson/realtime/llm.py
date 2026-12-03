@@ -253,8 +253,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         pipecat_transcription = _to_pipecat_transcription(transcription_config)
         pipecat_noise_reduction = _to_pipecat_noise_reduction(noise_reduction_config)
         session_tools = None if tools is UNSET else tools
-        # Boson times tool calls out, so Pipecat's own timer must never start.
+        # Boson times tool calls out and offers its own cancel_task: Pipecat's timer and cancel tools must stay off.
         default_tool_timeout = kwargs.pop("function_call_timeout_secs", None)
+        cancel_async_tools = kwargs.pop("enable_async_tool_cancellation", False)
         settings = self.Settings(
             model=model,
             system_instruction=instructions,
@@ -337,6 +338,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_tts_started = False
         # Per registered name (None is the catch-all): the registry entry, and the Boson fields its options ask for.
         self._boson_tool_options: dict[str | None, tuple[Any, dict[str, Any]]] = {}
+        self._boson_cancel_async_tools = cancel_async_tools
         self._boson_default_tool_timeout: float | None = default_tool_timeout
 
         if session_tools is not None:
@@ -479,7 +481,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             self.create_task(self._send_session_update())
 
     def _claim_tool_options(self) -> dict[str | None, dict[str, Any]]:
-        """Move newly registered tools' options to Boson, clearing Pipecat's timeout so its timer never starts.
+        """Move new registrations' options to Boson, clearing Pipecat's copies so its timer and cancel tools stay off.
 
         Returns the Boson fields of each registered tool by name (``None`` is the catch-all handler).
         """
@@ -488,12 +490,16 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         for name, item in self._functions.items():
             claimed = self._boson_tool_options.get(name)
             if claimed is None or claimed[0] is not item:
+                # Pipecat's rule for enable_async_tool_cancellation: every async tool is cancellable.
+                cancellable = getattr(item, "cancellable_by_llm", False) or (
+                    self._boson_cancel_async_tools and not item.cancel_on_interruption
+                )
                 fields = boson_tool_fields(
-                    timeout_secs=item.timeout_secs or self._boson_default_tool_timeout,
-                    cancellable=getattr(item, "cancellable_by_llm", False),
+                    timeout_secs=item.timeout_secs or self._boson_default_tool_timeout, cancellable=cancellable
                 )
                 claimed = (item, fields)
                 item.timeout_secs = None
+                item.cancellable_by_llm = False
             options[name] = claimed
         self._boson_tool_options = options
         return {name: fields for name, (_, fields) in options.items()}
