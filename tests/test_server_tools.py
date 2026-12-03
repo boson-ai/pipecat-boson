@@ -10,7 +10,6 @@ import copy
 from types import SimpleNamespace
 
 import pytest
-from pipecat.adapters.schemas.tools_schema import AdapterType, ToolsSchema
 from pipecat.frames.frames import (
     EndFrame,
     LLMContextFrame,
@@ -29,6 +28,11 @@ from pipecat.services.openai.realtime import events
 
 from pipecat_boson.realtime import BosonRealtimeLLMService
 
+
+try:  # pipecat-ai 1.14 moved these to pipecat.adapters.llm.schemas; importing the old path warns there.
+    from pipecat.adapters.llm.schemas.tools_schema import AdapterType, ToolsSchema
+except ImportError:
+    from pipecat.adapters.schemas.tools_schema import AdapterType, ToolsSchema
 
 WEB_SEARCH = {"type": "web_search", "allowed_domains": ["weather.com"], "location": {"country": "US"}}
 PCM = base64.b64encode(b"\x01\x00" * 480).decode()

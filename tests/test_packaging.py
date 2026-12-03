@@ -1,6 +1,8 @@
 # ruff: noqa: CPY001
 from __future__ import annotations
 
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -29,3 +31,21 @@ def test_manifest_declares_existing_community_integration_files():
 
     assert (repo_root / "CHANGELOG.md").is_file()
     assert (repo_root / "examples/pipecat_boson_realtime_agent.py").is_file()
+
+
+def test_importing_the_service_raises_no_deprecation_warning_from_this_package():
+    # Pipecat warns once per process, when the deprecated module is first imported, so check in a fresh one.
+    code = (
+        "import warnings\n"
+        "with warnings.catch_warnings(record=True) as caught:\n"
+        "    warnings.simplefilter('always')\n"
+        "    import pipecat_boson.realtime.append_relay, pipecat_boson.realtime.llm\n"
+        "print([f'{w.filename}: {w.message}' for w in caught\n"
+        "       if issubclass(w.category, DeprecationWarning) and 'pipecat_boson' in w.filename])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "[]"

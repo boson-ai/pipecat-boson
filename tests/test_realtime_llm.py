@@ -11,8 +11,6 @@ import warnings
 from types import SimpleNamespace
 
 import pytest
-from pipecat.adapters.schemas.function_schema import FunctionSchema
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     AggregatedTextFrame,
@@ -64,6 +62,8 @@ from pipecat_boson.realtime._compat import (
     HANDLE_CONTEXT_TAKES_DIRECTION,
     SENTENCE_TEXT,
     USER_AGGREGATOR_FORWARDS_APPENDS,
+    FunctionSchema,
+    ToolsSchema,
     forget_answered_call,
 )
 from pipecat_boson.realtime.config import DEFAULT_TURN_DETECTION, SAMPLE_RATE, validate_image_data_uri
