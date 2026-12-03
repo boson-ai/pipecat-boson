@@ -61,6 +61,7 @@ from .config import (
     SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_SEMANTIC_EAGERNESS,
     UNSET,
+    boson_tool_fields,
     build_image_input,
     build_input_audio_transcription,
     build_noise_reduction,
@@ -73,6 +74,7 @@ from .config import (
     resolve_output_modalities,
     split_whole_samples,
     validate_image_data_uri,
+    with_boson_tool_fields,
 )
 
 
@@ -329,6 +331,10 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_response_start_frame_active = False
         self._boson_warned_event_types: set[str | None] = set()
         self._boson_tts_started = False
+        # Per tool name: the Boson fields its Pipecat options ask for, and the registry entry they came from.
+        self._boson_tool_fields: dict[str, dict[str, Any]] = {}
+        self._boson_claimed_tools: dict[str, Any] = {}
+        self._boson_default_tool_timeout: float | None = kwargs.get("function_call_timeout_secs")
 
         if session_tools is not None:
             self._sync_registered_tool_handlers(session_tools)
@@ -445,6 +451,28 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             )
             return
         await super()._handle_function_call_result(frame)
+
+    def register_function(self, *args, **kwargs) -> None:
+        """Register a tool's handler, keeping the Boson fields its options ask for."""
+
+        super().register_function(*args, **kwargs)
+        self._claim_tool_options()
+
+    def _register_direct_function(self, *args, **kwargs) -> None:
+        super()._register_direct_function(*args, **kwargs)
+        self._claim_tool_options()
+
+    def _claim_tool_options(self) -> None:
+        """Read each newly registered tool's Boson fields from its Pipecat options."""
+
+        for name, item in self._functions.items():
+            if not name or self._boson_claimed_tools.get(name) is item:
+                continue
+            self._boson_claimed_tools[name] = item
+            self._boson_tool_fields[name] = boson_tool_fields(
+                timeout_secs=item.timeout_secs or self._boson_default_tool_timeout,
+                cancellable=getattr(item, "cancellable_by_llm", False),
+            )
 
     async def _send_tool_result(self, tool_call_id: str, result: str):
         """Send Pipecat's already-serialized tool result on the Boson wire."""
@@ -1320,10 +1348,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             return []
         adapter = self.get_llm_adapter()
         if isinstance(tools, ToolsSchema):
-            return adapter.from_standard_tools(tools) or []
-        if isinstance(tools, list) and any(isinstance(tool, FunctionSchema) or callable(tool) for tool in tools):
-            return adapter.from_standard_tools(ToolsSchema(standard_tools=tools)) or []
-        return [_dump_tool(tool) for tool in tools]
+            converted = adapter.from_standard_tools(tools) or []
+        elif isinstance(tools, list) and any(isinstance(tool, FunctionSchema) or callable(tool) for tool in tools):
+            converted = adapter.from_standard_tools(ToolsSchema(standard_tools=tools)) or []
+        else:
+            converted = [_dump_tool(tool) for tool in tools]
+        return with_boson_tool_fields(converted, self._boson_tool_fields)
 
     def _sync_boson_settings_from_pipecat(self, session_properties: events.SessionProperties | None) -> None:
         self._boson_model = self._current_model()

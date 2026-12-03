@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -216,6 +217,32 @@ def tool_choice_to_boson(tool_choice: Any) -> Any:
     if name:
         return {"type": "function", "name": name}
     return "auto"
+
+
+def boson_tool_fields(*, timeout_secs: float | None, cancellable: bool) -> dict[str, Any]:
+    """The Boson fields for one tool: ``timeout_sec`` when a timeout above 0 is set, ``cancellable`` when true."""
+
+    fields: dict[str, Any] = {}
+    if timeout_secs is not None and timeout_secs > 0:
+        fields["timeout_sec"] = timeout_secs
+    if cancellable:
+        fields["cancellable"] = True
+    return fields
+
+
+def with_boson_tool_fields(
+    tools: list[dict[str, Any]], fields_by_name: Mapping[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Copies of ``tools`` with each function tool's Boson fields added by name.
+
+    A field a tool already carries wins, and a tool without an entry is returned as it is.
+    """
+
+    result = []
+    for tool in tools:
+        fields = fields_by_name.get(tool.get("name")) if tool.get("type") == "function" else None
+        result.append({**fields, **tool} if fields else tool)
+    return result
 
 
 def build_session_update_payload(

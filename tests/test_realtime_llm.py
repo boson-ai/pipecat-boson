@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from pipecat.adapters.schemas.function_schema import FunctionSchema
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from pipecat.adapters.schemas.tools_schema import AdapterType, ToolsSchema
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     AggregatedTextFrame,
@@ -63,6 +63,14 @@ from pipecat_boson.realtime import (
 from pipecat_boson.realtime._compat import HANDLE_CONTEXT_TAKES_DIRECTION, SENTENCE_TEXT, forget_answered_call
 from pipecat_boson.realtime.config import DEFAULT_TURN_DETECTION, SAMPLE_RATE, validate_image_data_uri
 
+
+try:  # pipecat-ai 1.16 moved tool_options to pipecat.adapters.llm.schemas, leaving a deprecated alias.
+    from pipecat.adapters.llm.schemas.direct_function import tool_options
+except ImportError:
+    from pipecat.adapters.schemas.direct_function import tool_options
+
+# pipecat-ai 1.8 added cancellable_by_llm; before it, only a dict tool can say a tool is cancellable.
+CANCELLABLE_BY_LLM = "cancellable_by_llm" in inspect.signature(tool_options).parameters
 
 # pipecat-ai >= 1.8.0 gives run_test() a 1-second default budget for the pipeline
 # to start, which a cold CI runner can exceed. It is only an upper bound, so raise
@@ -2417,6 +2425,110 @@ async def test_wire_and_handler_registry_agree_across_a_sequence_of_updates():
 
     await service._update_settings(service.Settings(session_properties=events.SessionProperties(tool_choice="none")))
     assert await agree()
+
+
+_CANCELLABLE_OPTION = {"cancellable_by_llm": True} if CANCELLABLE_BY_LLM else {}
+_CANCELLABLE_FIELD = {"cancellable": True} if CANCELLABLE_BY_LLM else {}
+
+
+@tool_options(cancel_on_interruption=False, timeout_secs=30, **_CANCELLABLE_OPTION)
+async def slow_lookup(params, query: str = "") -> None:
+    """Look something up slowly.
+
+    Args:
+        query: What to look up.
+    """
+
+
+def sent_tools_by_name(service):
+    return {tool["name"]: tool for tool in service.sent[-1]["session"]["tools"] if "name" in tool}
+
+
+def boson_fields(tool):
+    return {key: tool[key] for key in ("timeout_sec", "cancellable") if key in tool}
+
+
+@pytest.mark.asyncio
+async def test_tool_options_reach_boson_on_that_tool_only():
+    service = CapturingBosonRealtimeLLMService(tools=[slow_lookup, weather_tool])
+
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+    assert boson_fields(tools["weather_tool"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_register_function_options_reach_boson():
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights])
+
+    async def handler(params):
+        return None
+
+    service.register_function(
+        "search_flights", handler, cancel_on_interruption=False, timeout_secs=12, **_CANCELLABLE_OPTION
+    )
+    await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["search_flights"]) == {"timeout_sec": 12, **_CANCELLABLE_FIELD}
+
+
+@pytest.mark.asyncio
+async def test_the_service_timeout_is_each_tools_default():
+    service = CapturingBosonRealtimeLLMService(tools=[slow_lookup, weather_tool], function_call_timeout_secs=20)
+
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+    assert boson_fields(tools["weather_tool"]) == {"timeout_sec": 20}
+
+
+@pytest.mark.asyncio
+async def test_registering_a_tool_again_without_options_drops_its_boson_fields():
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights])
+
+    async def handler(params):
+        return None
+
+    service.register_function("search_flights", handler, cancel_on_interruption=False, timeout_secs=12)
+    service.register_function("search_flights", handler)
+    await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["search_flights"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_custom_tool_keeps_the_boson_fields_it_carries():
+    # A raw tool definition goes in custom_tools (a dict in the tools list is not a Pipecat tool). It is
+    # the way to mark a tool cancellable on pipecat-ai before 1.8.
+    lookup = {
+        "type": "function",
+        "name": "lookup",
+        "description": "Look something up.",
+        "parameters": {"type": "object", "properties": {}},
+        "timeout_sec": 5,
+        "cancellable": True,
+    }
+    service = CapturingBosonRealtimeLLMService(
+        tools=ToolsSchema(standard_tools=[weather_tool], custom_tools={AdapterType.OPENAI: [dict(lookup)]})
+    )
+
+    await service._send_session_update()
+
+    assert sent_tools_by_name(service)["lookup"] == lookup
+
+
+@pytest.mark.asyncio
+async def test_a_tool_without_options_is_sent_without_boson_fields():
+    service = CapturingBosonRealtimeLLMService(tools=[weather_tool])
+
+    await service._send_session_update()
+
+    assert sorted(sent_tools_by_name(service)["weather_tool"]) == ["description", "name", "parameters", "type"]
 
 
 @pytest.mark.asyncio
