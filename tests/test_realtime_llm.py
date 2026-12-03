@@ -60,7 +60,12 @@ from pipecat_boson.realtime import (
     BosonMessagesAppendRelay,
     BosonRealtimeLLMService,
 )
-from pipecat_boson.realtime._compat import HANDLE_CONTEXT_TAKES_DIRECTION, SENTENCE_TEXT, forget_answered_call
+from pipecat_boson.realtime._compat import (
+    HANDLE_CONTEXT_TAKES_DIRECTION,
+    SENTENCE_TEXT,
+    USER_AGGREGATOR_FORWARDS_APPENDS,
+    forget_answered_call,
+)
 from pipecat_boson.realtime.config import DEFAULT_TURN_DETECTION, SAMPLE_RATE, validate_image_data_uri
 
 
@@ -1545,8 +1550,17 @@ async def test_pending_messages_append_does_not_send_unsupported_skip_tts_overri
     assert "output_modalities" not in service.sent[-1]["response"]
 
 
+# pipecat-ai 1.17's user aggregator passes an LLMMessagesAppendFrame on instead of consuming it.
+before_pipecat_117 = pytest.mark.skipif(
+    USER_AGGREGATOR_FORWARDS_APPENDS, reason="pipecat-ai 1.17 passes appends on to the service itself"
+)
+from_pipecat_117 = pytest.mark.skipif(
+    not USER_AGGREGATOR_FORWARDS_APPENDS, reason="before pipecat-ai 1.17 the user aggregator consumes appends"
+)
+
+
 @pytest.mark.asyncio
-async def test_messages_append_frame_is_consumed_by_realtime_service():
+async def test_messages_append_frame_reaches_boson():
     service = CapturingBosonRealtimeLLMService()
     service._api_session_ready = True
     service._llm_needs_conversation_setup = False
@@ -1555,7 +1569,9 @@ async def test_messages_append_frame_is_consumed_by_realtime_service():
     frame = LLMMessagesAppendFrame(messages=[{"role": "user", "content": "hello"}], run_llm=True)
     await service.process_frame(frame, FrameDirection.DOWNSTREAM)
 
-    assert frame not in service.pushed
+    # From 1.17 the assistant aggregator adds it to the context, so the service passes it on.
+    assert (frame in service.pushed) is USER_AGGREGATOR_FORWARDS_APPENDS
+    assert len(service._context.get_messages()) == (0 if USER_AGGREGATOR_FORWARDS_APPENDS else 1)
     assert [event["type"] for event in service.sent[-2:]] == [
         "conversation.item.create",
         "response.create",
@@ -3184,6 +3200,32 @@ async def test_append_intent_before_context_is_a_no_op():
 
 
 @pytest.mark.asyncio
+async def test_append_intent_after_reset_sends_a_message_the_setup_already_sent_once():
+    message = {"role": "user", "content": "Book a table for two."}
+    service, _ = _ready_service_with_context([message])
+    service._llm_needs_conversation_setup = True
+
+    await service._handle_append_intent(BosonMessagesAppendIntent(messages=[message], run_llm=True))
+
+    assert sum("Book a table for two." in text for text in _sent_message_texts(service, 0)) == 1
+    assert [event["type"] for event in service.sent].count("response.create") == 1
+
+
+@pytest.mark.asyncio
+async def test_append_intent_before_the_session_is_ready_leaves_the_message_to_the_setup():
+    service, _ = _ready_service_with_context([{"role": "assistant", "content": "Hi there."}])
+    service._api_session_ready = False
+    service._llm_needs_conversation_setup = True
+
+    await service._handle_append_intent(
+        BosonMessagesAppendIntent(messages=[{"role": "user", "content": "Book a table for two."}], run_llm=True)
+    )
+
+    assert service.sent == []
+
+
+@before_pipecat_117
+@pytest.mark.asyncio
 async def test_relay_emits_intent_then_original_append():
     relay = BosonMessagesAppendRelay()
     pushed: list = []
@@ -3203,6 +3245,23 @@ async def test_relay_emits_intent_then_original_append():
     assert pushed[0].messages[0] is message
     assert pushed[0].run_llm is True
     assert pushed[1] is frame
+
+
+@from_pipecat_117
+@pytest.mark.asyncio
+async def test_relay_passes_append_through_unchanged():
+    relay = BosonMessagesAppendRelay()
+    pushed: list = []
+
+    async def capture(frame, direction=FrameDirection.DOWNSTREAM):
+        pushed.append(frame)
+
+    relay.push_frame = capture  # type: ignore[method-assign]
+    frame = LLMMessagesAppendFrame(messages=[{"role": "user", "content": "typed"}], run_llm=True)
+
+    await relay.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+    assert pushed == [frame]
 
 
 @pytest.mark.asyncio
@@ -3249,11 +3308,12 @@ async def test_replaced_context_does_not_resend_old_messages():
 
 
 @contextlib.asynccontextmanager
-async def running_append_pipeline(service, context):
-    """Relay → real user aggregator → service, for typed-text e2e coverage."""
+async def running_append_pipeline(service, context, relay=True):
+    """Relay (optional) → real user aggregator → service, for typed-text e2e coverage."""
 
     pair = LLMContextAggregatorPair(context)
-    task = PipelineTask(Pipeline([BosonMessagesAppendRelay(), pair.user(), service, pair.assistant()]))
+    relays = [BosonMessagesAppendRelay()] if relay else []
+    task = PipelineTask(Pipeline([*relays, pair.user(), service, pair.assistant()]))
     runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
     try:
         await wait_until(lambda: service._api_session_ready)
@@ -3263,12 +3323,22 @@ async def running_append_pipeline(service, context):
         await asyncio.wait_for(runner, 10)
 
 
+with_and_without_relay = pytest.mark.parametrize(
+    "relay", [pytest.param(True, id="relay"), pytest.param(False, id="no-relay", marks=from_pipecat_117)]
+)
+
+
+def _count_in_context(context, text):
+    return sum(1 for message in context.get_messages() if message.get("content") == text)
+
+
+@with_and_without_relay
 @pytest.mark.asyncio
-async def test_relay_pipeline_append_before_context_creates_one_response():
+async def test_relay_pipeline_append_before_context_creates_one_response(relay):
     service = PipelineBosonService()
     context = LLMContext()
 
-    async with running_append_pipeline(service, context) as task:
+    async with running_append_pipeline(service, context, relay) as task:
         await task.queue_frame(
             LLMMessagesAppendFrame(messages=[{"role": "user", "content": "hello before context"}], run_llm=True)
         )
@@ -3279,14 +3349,17 @@ async def test_relay_pipeline_append_before_context_creates_one_response():
     assert [text for text in _sent_message_texts(service, 0) if text == "hello before context"] == [
         "hello before context"
     ]
+    assert _count_in_context(context, "hello before context") == 1
+    assert not service._boson_warned_unrelayed_append
 
 
+@with_and_without_relay
 @pytest.mark.asyncio
-async def test_relay_pipeline_run_llm_true_creates_exactly_one_response():
+async def test_relay_pipeline_run_llm_true_creates_exactly_one_response(relay):
     service = PipelineBosonService()
     context = LLMContext([{"role": "assistant", "content": "Hi there."}])
 
-    async with running_append_pipeline(service, context) as task:
+    async with running_append_pipeline(service, context, relay) as task:
         await task.queue_frame(LLMContextFrame(context))
         await wait_until(lambda: "response.create" in sent_types(service))
         before = len(service.sent)
@@ -3305,14 +3378,17 @@ async def test_relay_pipeline_run_llm_true_creates_exactly_one_response():
         "response.create",
     ]
     assert after[1]["item"]["content"][0]["text"] == "What is the capital of Italy?"
+    assert _count_in_context(context, "What is the capital of Italy?") == 1
+    assert not service._boson_warned_unrelayed_append
 
 
+@with_and_without_relay
 @pytest.mark.asyncio
-async def test_relay_pipeline_run_llm_false_syncs_without_response():
+async def test_relay_pipeline_run_llm_false_syncs_without_response(relay):
     service = PipelineBosonService()
     context = LLMContext([{"role": "assistant", "content": "Hi there."}])
 
-    async with running_append_pipeline(service, context) as task:
+    async with running_append_pipeline(service, context, relay) as task:
         await task.queue_frame(LLMContextFrame(context))
         await wait_until(lambda: "response.create" in sent_types(service))
         before = len(service.sent)
@@ -3328,6 +3404,85 @@ async def test_relay_pipeline_run_llm_false_syncs_without_response():
     after = service.sent[before:]
     assert [event["type"] for event in after] == ["conversation.item.create"]
     assert after[0]["item"]["content"][0]["text"] == "For reference, my order number is 42."
+    assert _count_in_context(context, "For reference, my order number is 42.") == 1
+
+
+@with_and_without_relay
+@pytest.mark.asyncio
+async def test_relay_pipeline_append_right_after_reset_reaches_boson_once(relay):
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+
+    async with running_append_pipeline(service, context, relay) as task:
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        await service.reset_conversation()
+        await wait_until(lambda: service._api_session_ready)
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(messages=[{"role": "user", "content": "Book a table for two."}], run_llm=True)
+        )
+        await wait_until(lambda: "response.create" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+
+    # The reset re-sends the conversation; the appended message goes in it or right after it, once.
+    assert sum("Book a table for two." in text for text in _sent_message_texts(service, before)) == 1
+    assert sent_types(service)[before:].count("response.create") == 1
+    assert _count_in_context(context, "Book a table for two.") == 1
+
+
+@with_and_without_relay
+@pytest.mark.asyncio
+async def test_relay_pipeline_typed_reply_before_a_tool_reply_starts_creates_one_response(relay):
+    service = PipelineBosonService()
+
+    async def get_weather(params):
+        await params.result_callback({"conditions": "sunny"})
+
+    service.register_function("get_weather", get_weather)
+    context = LLMContext([{"role": "user", "content": "What's the weather in Paris?"}])
+
+    async with running_append_pipeline(service, context, relay) as task:
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        await finish_last_response(service, "resp_0")
+        before_tool = len(service.sent)
+        await call_tool(service, "get_weather", {"location": "Paris"})
+        await wait_until(lambda: "response.create" in sent_types(service)[before_tool:])
+        # The tool's reply is asked for, but Boson has not sent response.created for it yet.
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(messages=[{"role": "user", "content": "Actually, Rome."}], run_llm=True)
+        )
+        await wait_until(lambda: "response.create" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+
+    assert sent_types(service)[before:].count("response.create") == 1
+
+
+@from_pipecat_117
+@pytest.mark.asyncio
+async def test_typed_text_with_realtime_mode_off_warns_instead_of_failing_silently():
+    # From 1.17 only a user aggregator in realtime mode passes appends on; with it off, typed text gets no reply.
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+    pair = LLMContextAggregatorPair(context, realtime_service_mode=False)
+    task = PipelineTask(Pipeline([BosonMessagesAppendRelay(), pair.user(), service, pair.assistant()]))
+    runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+    try:
+        await wait_until(lambda: service._api_session_ready)
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(messages=[{"role": "user", "content": "Actually, Rome."}], run_llm=True)
+        )
+        await wait_until(lambda: service._boson_warned_unrelayed_append)
+    finally:
+        await task.queue_frame(EndFrame())
+        await asyncio.wait_for(runner, 10)
+
+    assert "response.create" not in sent_types(service)[before:]
 
 
 @pytest.mark.asyncio

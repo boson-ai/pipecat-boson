@@ -9,6 +9,9 @@ service never sees the append frame or its ``run_llm`` flag.
 Place ``BosonMessagesAppendRelay`` immediately before the user aggregator. It
 emits a ``BosonMessagesAppendIntent`` that aggregators forward unchanged, then
 forwards the original append so the context stays in sync.
+
+From pipecat-ai 1.17 the user aggregator passes the append on itself, so the
+relay passes every frame through unchanged.
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from typing import Any
 
 from pipecat.frames.frames import DataFrame, Frame, LLMMessagesAppendFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from ._compat import USER_AGGREGATOR_FORWARDS_APPENDS
 
 
 @dataclass
@@ -45,7 +50,11 @@ class BosonMessagesAppendRelay(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, LLMMessagesAppendFrame) and direction == FrameDirection.DOWNSTREAM:
+        if (
+            isinstance(frame, LLMMessagesAppendFrame)
+            and direction == FrameDirection.DOWNSTREAM
+            and not USER_AGGREGATOR_FORWARDS_APPENDS
+        ):
             await self.push_frame(
                 BosonMessagesAppendIntent(
                     messages=frame.messages,

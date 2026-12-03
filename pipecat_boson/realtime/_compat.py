@@ -1,5 +1,5 @@
 # ruff: noqa: CPY001
-"""Differences between the Pipecat versions this package supports (pipecat-ai 1.4 to 1.15).
+"""Differences between the Pipecat versions this package supports (pipecat-ai 1.4 to 1.17).
 
 Each one is detected once, at import, from Pipecat itself rather than from its version
 number, so ``llm.py`` never branches on a version. No side effects beyond the imports.
@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
 
@@ -30,9 +31,13 @@ else:
 
 # pipecat-ai 1.13 tells _handle_context which way the context frame was travelling.
 HANDLE_CONTEXT_TAKES_DIRECTION = "direction" in inspect.signature(OpenAIRealtimeLLMService._handle_context).parameters
+# pipecat-ai 1.17's user aggregator passes an LLMMessagesAppendFrame on to a realtime service;
+# the assistant aggregator adds it to the context.
+USER_AGGREGATOR_FORWARDS_APPENDS = hasattr(LLMUserAggregator, "_realtime_handle_messages_append")
 __all__ = [
     "HANDLE_CONTEXT_TAKES_DIRECTION",
     "SENTENCE_TEXT",
+    "USER_AGGREGATOR_FORWARDS_APPENDS",
     "assert_given",
     "forget_answered_call",
     "is_given",
