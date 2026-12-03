@@ -165,7 +165,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         url: str,
         api_key: str | None = None,
         model: str = "higgs-realtime",
-        voice: str = "default",
+        voice: str | None = None,
         instructions: str = "You are a helpful AI assistant.",
         output_modalities: list[Literal["text", "audio"]] | None = None,
         temperature: float | None = None,
@@ -188,7 +188,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             url: Boson Realtime API WebSocket URL.
             api_key: Optional bearer token for the Boson Realtime API.
             model: Boson realtime model id sent in ``session.update``.
-            voice: Boson voice preset or voice id.
+            voice: Boson voice preset or voice id. Omit it to use the server
+                default.
             instructions: System instructions for the realtime session.
             output_modalities: Exactly one output modality, either
                 ``["audio"]`` or ``["text"]``. Defaults to audio.

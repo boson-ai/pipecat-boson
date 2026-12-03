@@ -146,6 +146,29 @@ def test_build_session_update_payload_omits_unspecified_temperature():
     assert "temperature" not in payload["session"]
 
 
+def test_build_session_update_payload_omits_unspecified_voice():
+    payload = build_session_update_payload(
+        event_id="evt_1",
+        model="higgs-realtime",
+        voice=None,
+        instructions="Be brief.",
+        output_modalities=["audio"],
+        temperature=None,
+        max_output_tokens="inf",
+        tool_choice="auto",
+        tools=None,
+        speed=1.0,
+        turn_detection=None,
+        input_audio_transcription=UNSET,
+        input_audio_noise_reduction=UNSET,
+    )
+
+    assert payload["session"]["audio"]["output"] == {
+        "format": {"type": "audio/pcm", "rate": 24000},
+        "speed": 1.0,
+    }
+
+
 def test_build_session_update_payload_can_omit_or_clear_noise_reduction():
     base_kwargs = {
         "event_id": "evt_1",

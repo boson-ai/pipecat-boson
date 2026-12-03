@@ -74,7 +74,6 @@ llm = BosonRealtimeLLMService(
     url=os.environ["BOSON_REALTIME_URL"],
     api_key=os.environ["BOSON_API_KEY"],
     model=os.environ["BOSON_REALTIME_MODEL"],
-    voice="default",
     instructions="You are a concise and helpful voice assistant.",
 )
 ```
@@ -383,7 +382,7 @@ Optional session settings supported by Higgs Realtime:
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `voice` | `"default"` | Voice preset or voice ID used for audio output. |
+| `voice` | Not set | Voice preset or voice ID used for audio output. When omitted, the server default is used. |
 | `instructions` | Helpful assistant prompt | System instructions used to initialize the conversation. |
 | `output_modalities` | `["audio"]` | Exactly `["audio"]` or `["text"]`. |
 | `temperature` | Not set | Optional sampling temperature. When omitted, the server default is used. |

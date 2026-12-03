@@ -177,7 +177,7 @@ def build_session_update_payload(
     *,
     event_id: str,
     model: str,
-    voice: str,
+    voice: str | None,
     instructions: str,
     output_modalities: list[str],
     temperature: float | None,
@@ -201,6 +201,11 @@ def build_session_update_payload(
     if input_audio_noise_reduction is not UNSET:
         audio_input["noise_reduction"] = input_audio_noise_reduction
 
+    audio_output: dict[str, Any] = {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE}}
+    if voice is not None:
+        audio_output["voice"] = voice
+    audio_output["speed"] = speed
+
     payload = {
         "type": "session.update",
         "event_id": event_id,
@@ -211,11 +216,7 @@ def build_session_update_payload(
             "output_modalities": list(output_modalities),
             "audio": {
                 "input": audio_input,
-                "output": {
-                    "format": {"type": "audio/pcm", "rate": SAMPLE_RATE},
-                    "voice": voice,
-                    "speed": speed,
-                },
+                "output": audio_output,
             },
             "tools": tools or [],
             "tool_choice": tool_choice_to_boson(tool_choice),

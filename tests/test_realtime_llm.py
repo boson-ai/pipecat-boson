@@ -411,6 +411,27 @@ async def test_session_update_omits_unspecified_temperature():
     assert payload["session"]["audio"]["output"]["speed"] == 1.0
 
 
+@pytest.mark.asyncio
+async def test_session_update_omits_unspecified_voice():
+    # The server picks the voice of a session that names none.
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._send_session_update()
+
+    payload = service.sent[-1]
+    assert payload["type"] == "session.update"
+    assert "voice" not in payload["session"]["audio"]["output"]
+
+
+@pytest.mark.asyncio
+async def test_session_update_sends_the_configured_voice():
+    service = CapturingBosonRealtimeLLMService(voice="voice_123")
+
+    await service._send_session_update()
+
+    assert service.sent[-1]["session"]["audio"]["output"]["voice"] == "voice_123"
+
+
 def test_constructor_uses_public_realtime_model_by_default():
     service = BosonRealtimeLLMService(url="ws://localhost:1234/v1/realtime/")
 

@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- `voice` is no longer sent unless you set it. `BosonRealtimeLLMService(voice=...)` now defaults to `None`, and `session.update` leaves `audio.output.voice` out, so the session speaks with the Boson Realtime server's default voice. Previously the service sent `"voice": "default"` for every session that did not choose one. Pass `voice="default"` to keep that voice.
+
 ### Added
 
 - `BosonRealtimeLLMService.send_image` adds an image to the conversation as a user message, from a base64 data URI of at most 20 MB. Anything else raises `ValueError` before it is sent; an image over about 24 MiB would otherwise go over Boson's 32 MiB websocket message limit and end the session. The image starts no response; the model sees it with the user's next turn. A model that takes no image input rejects it with a non-fatal `ErrorFrame`, and the session continues.

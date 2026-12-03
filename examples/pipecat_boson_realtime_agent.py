@@ -257,7 +257,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         url=os.environ.get("BOSON_REALTIME_URL", "wss://api.boson.ai/v1/realtime/"),
         api_key=os.environ.get("BOSON_API_KEY"),
         model=os.environ.get("BOSON_REALTIME_MODEL", "higgs-realtime"),
-        voice=os.environ.get("BOSON_REALTIME_VOICE", "default"),
+        voice=os.environ.get("BOSON_REALTIME_VOICE") or None,
         instructions=_env_or_default("BOSON_REALTIME_INSTRUCTIONS", DEFAULT_INSTRUCTIONS),
         output_modalities=_json_output_modalities(),
         tools=[get_weather],
