@@ -1091,6 +1091,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         if error_code and await self._maybe_handle_evt_retrieve_conversation_item_error(evt):
             return True
 
+        if error_code == "image_input_not_supported" and self._api_session_ready and not self._video_input_paused:
+            # The session's model is fixed, so every later camera or screen frame would be rejected too.
+            # Boson also rejects an image sent before the session is configured, whatever the model.
+            logger.warning("The session's model takes no image input: video input is paused for this session")
+            self.set_video_input_paused(True)
+
         await self._handle_evt_error(evt)
         ends_session = error_type in _BOSON_SESSION_ENDING_ERROR_TYPES or message.startswith(
             _BOSON_SESSION_ENDING_400_PREFIX

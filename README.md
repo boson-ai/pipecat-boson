@@ -407,6 +407,9 @@ default when a single picture has to be read closely. Call
 
 Leave `image_input_mode` out for a model that takes no images, such as
 `higgs-realtime`: it rejects either value, and the session does not start.
+Such a model also rejects the frames themselves. The first rejection reaches
+the pipeline as a non-fatal `ErrorFrame`, and the service then stops sending
+video for the rest of the session and logs a warning.
 
 ## Handle session events
 
