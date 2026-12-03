@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
-- `BosonRealtimeLLMService.send_image` adds an image to the conversation as a user message, from a data URI. The image starts no response; the model sees it with the user's next turn. A model that takes no image input rejects it with a non-fatal `ErrorFrame`, and the session continues.
+- `BosonRealtimeLLMService.send_image` adds an image to the conversation as a user message, from a base64 data URI of at most 20 MB. Anything else raises `ValueError` before it is sent; an image over about 24 MiB would otherwise go over Boson's 32 MiB websocket message limit and end the session. The image starts no response; the model sees it with the user's next turn. A model that takes no image input rejects it with a non-fatal `ErrorFrame`, and the session continues.
 
 ## [0.1.5] - 2026-11-25
 

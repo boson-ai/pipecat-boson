@@ -335,6 +335,9 @@ async def show_image(llm, png_bytes: bytes) -> str:
     return await llm.send_image(f"data:image/png;base64,{data}")
 ```
 
+Only a base64 data URI of an image of at most 20 MB is accepted; anything else
+raises `ValueError` before it is sent.
+
 The image starts no response. The model sees it with the user's next turn.
 `send_image` returns the id of the conversation item, and
 `on_conversation_item_created` fires with that id once the image has been
