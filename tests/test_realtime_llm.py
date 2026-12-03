@@ -2532,6 +2532,161 @@ async def test_a_tool_without_options_is_sent_without_boson_fields():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("set_by", ["frame", "settings update"])
+async def test_tools_set_at_runtime_carry_their_options(set_by):
+    service = CapturingBosonRealtimeLLMService(tools=[weather_tool])
+
+    if set_by == "frame":
+        await service.process_frame(LLMSetToolsFrame(tools=[slow_lookup]), FrameDirection.DOWNSTREAM)
+    else:
+        await service._update_settings(
+            service.Settings(session_properties=events.SessionProperties(tools=[slow_lookup]))
+        )
+        # Pipecat registers the handlers of tools set this way on the next context frame, as on its own
+        # realtime service. On a live session the registration then sends their options.
+        service._sync_registered_tool_handlers(None)
+        await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+
+
+@pytest.mark.asyncio
+async def test_tools_a_context_advertises_carry_their_options():
+    service = CapturingBosonRealtimeLLMService()
+    context = LLMContext([], tools=ToolsSchema(standard_tools=[slow_lookup, weather_tool]))
+    service._context = context
+    # What Pipecat does when the context frame arrives.
+    service._sync_registered_tool_handlers(context.tools)
+
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+    assert boson_fields(tools["weather_tool"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_an_unregistered_tools_options_are_not_sent():
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights])
+
+    async def handler(params):
+        return None
+
+    service.register_function("search_flights", handler, cancel_on_interruption=False, timeout_secs=12)
+    service.unregister_function("search_flights")
+    await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["search_flights"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_catch_all_handlers_options_reach_the_tools_it_runs():
+    # A tool advertised without a handler of its own runs on the catch-all handler (name None).
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights, weather_tool])
+
+    async def handler(params):
+        return None
+
+    service.register_function(None, handler, cancel_on_interruption=False, timeout_secs=12)
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["search_flights"]) == {"timeout_sec": 12}
+    assert boson_fields(tools["weather_tool"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_options_registered_mid_session_are_sent_to_boson_at_once():
+    # Pipecat's timer is off, so until Boson has the timeout the call would have none.
+    schema = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = PipelineBosonService(tools=[schema, weather_tool])
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async def handler(params):
+        return None
+
+    async with running_pipeline(service, context):
+        before = len(service.sent)
+        service.register_function("weather_tool", handler)
+        await asyncio.sleep(0.1)
+        assert "session.update" not in sent_types(service)[before:]
+
+        service.register_function("search_flights", handler, cancel_on_interruption=False, timeout_secs=30)
+        await wait_until(lambda: "session.update" in sent_types(service)[before:])
+        await asyncio.sleep(0.1)
+
+    updates = [message for message in service.sent[before:] if message["type"] == "session.update"]
+    assert len(updates) == 1
+    tools = {tool["name"]: tool for tool in updates[0]["session"]["tools"]}
+    assert boson_fields(tools["search_flights"]) == {"timeout_sec": 30}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tool timeout",
+        "service timeout",
+        "registered mid-session",
+        "direct function registered mid-session",
+        "catch-all handler",
+    ],
+)
+async def test_pipecat_never_times_out_a_tool_boson_times(case):
+    # Boson tells the model the call timed out and accepts its result later. Pipecat's own timer
+    # would cancel the tool and answer for it, so it must never start.
+    schema = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service_timeout = {"function_call_timeout_secs": 0.05} if case == "service timeout" else {}
+    service = PipelineBosonService(tools=[schema], **service_timeout)
+    finished = []
+
+    async def search(params):
+        await asyncio.sleep(0.3)
+        finished.append(params.function_name)
+        await params.result_callback({"flights": 3})
+
+    @tool_options(cancel_on_interruption=False, timeout_secs=0.05)
+    async def search_flights(params, to: str = "") -> None:
+        """Search flights.
+
+        Args:
+            to: Where to fly.
+        """
+        await search(params)
+
+    def register():
+        if case.startswith("direct function"):
+            service.register_direct_function(search_flights)
+            return
+        name = None if case == "catch-all handler" else "search_flights"
+        tool_timeout = {} if service_timeout else {"timeout_secs": 0.05}
+        service.register_function(name, search, cancel_on_interruption=False, **tool_timeout)
+
+    mid_session = case.endswith("mid-session")
+    if not mid_session:
+        register()
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async with running_pipeline(service, context):
+        if mid_session:
+            sent = len(service.sent)
+            register()
+            await wait_until(lambda: "session.update" in sent_types(service)[sent:])
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        await call_tool(service, "search_flights", {"to": "Rome"})
+        await wait_until(lambda: "conversation.item.create:function_call_output" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+
+    after = service.sent[before:]
+    assert finished == ["search_flights"]
+    assert [message["type"] for message in after] == ["conversation.item.create", "response.create"]
+    assert after[0]["item"]["output"] == json.dumps({"flights": 3})
+
+
+@pytest.mark.asyncio
 async def test_server_executed_tool_calls_are_not_run_or_answered():
     # A server tool (web_search) arrives as a function_call with executor "server".
     # The server runs it and adds the output itself; the client must do nothing.

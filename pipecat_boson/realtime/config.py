@@ -235,12 +235,14 @@ def with_boson_tool_fields(
 ) -> list[dict[str, Any]]:
     """Copies of ``tools`` with each function tool's Boson fields added by name.
 
-    A field a tool already carries wins, and a tool without an entry is returned as it is.
+    A tool without an entry takes the catch-all handler's entry (``None``), if any.
+    A field a tool already carries wins.
     """
 
     result = []
     for tool in tools:
-        fields = fields_by_name.get(tool.get("name")) if tool.get("type") == "function" else None
+        name = tool.get("name")
+        fields = fields_by_name.get(name, fields_by_name.get(None)) if tool.get("type") == "function" else None
         result.append({**fields, **tool} if fields else tool)
     return result
 

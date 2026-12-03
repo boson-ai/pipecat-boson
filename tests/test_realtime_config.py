@@ -394,6 +394,22 @@ def test_with_boson_tool_fields_adds_fields_to_the_named_function_tool_only():
     assert "timeout_sec" not in slow
 
 
+def test_with_boson_tool_fields_gives_a_tool_without_an_entry_the_catch_all_entry():
+    tools = [
+        {"type": "function", "name": "slow"},
+        {"type": "function", "name": "quick"},
+        {"type": "web_search"},
+    ]
+
+    result = with_boson_tool_fields(tools, {"quick": {}, None: {"timeout_sec": 12}})
+
+    assert result == [
+        {"type": "function", "name": "slow", "timeout_sec": 12},
+        {"type": "function", "name": "quick"},
+        {"type": "web_search"},
+    ]
+
+
 def test_with_boson_tool_fields_keeps_a_field_the_tool_already_carries():
     tool = {"type": "function", "name": "slow", "timeout_sec": 5, "cancellable": False}
 
