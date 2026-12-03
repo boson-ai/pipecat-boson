@@ -50,6 +50,7 @@ from ._compat import (
     HANDLE_CONTEXT_TAKES_DIRECTION,
     SENTENCE_TEXT,
     assert_given,
+    cancel_function_call,
     forget_answered_call,
     is_given,
     resolved,
@@ -127,6 +128,7 @@ _BOSON_SERVER_EVENT_HANDLERS = {
     "response.output_text.delta": "_handle_evt_text_delta",
     "response.output_audio_transcript.delta": "_handle_evt_audio_transcript_delta",
     "response.function_call_arguments.done": "_handle_evt_function_call_arguments_done",
+    "response.function_call.cancel": "_handle_evt_function_call_cancel",
     "response.created": "_handle_evt_response_created",
     "response.done": "_handle_evt_response_done",
     "should_end_call": "_handle_evt_should_end_call",
@@ -1346,6 +1348,17 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         if getattr(evt, "call_id", None) in self._boson_server_call_ids:
             return
         await super()._handle_evt_function_call_arguments_done(evt)
+
+    async def _handle_evt_function_call_cancel(self, evt) -> None:
+        """Stop the tool call the model cancelled (``cancel_task``); Boson needs no output for it."""
+
+        call_id = evt.call_id
+        logger.debug(f"Boson cancelled tool call {call_id}")
+        # Settled for Pipecat's realtime base too, or it answers the call with "CANCELLED", from the cancel it
+        # broadcasts (pipecat-ai 1.13+) or from the context (before 1.13).
+        forget_answered_call(self, call_id)
+        self._completed_tool_calls.add(call_id)
+        await cancel_function_call(self, call_id)
 
     def _current_model(self) -> str:
         if is_given(self._settings.model) and self._settings.model:
