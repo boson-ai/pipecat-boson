@@ -1,6 +1,8 @@
 # ruff: noqa: CPY001
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from pipecat_boson.realtime.config import (
@@ -18,6 +20,7 @@ from pipecat_boson.realtime.config import (
     normalize_ws_url,
     resolve_output_modalities,
     split_whole_samples,
+    validate_image_data_uri,
 )
 
 
@@ -143,6 +146,29 @@ def test_build_session_update_payload_omits_unspecified_temperature():
     )
 
     assert "temperature" not in payload["session"]
+
+
+def test_build_session_update_payload_omits_unspecified_voice():
+    payload = build_session_update_payload(
+        event_id="evt_1",
+        model="higgs-realtime",
+        voice=None,
+        instructions="Be brief.",
+        output_modalities=["audio"],
+        temperature=None,
+        max_output_tokens="inf",
+        tool_choice="auto",
+        tools=None,
+        speed=1.0,
+        turn_detection=None,
+        input_audio_transcription=UNSET,
+        input_audio_noise_reduction=UNSET,
+    )
+
+    assert payload["session"]["audio"]["output"] == {
+        "format": {"type": "audio/pcm", "rate": 24000},
+        "speed": 1.0,
+    }
 
 
 def test_build_session_update_payload_can_omit_or_clear_noise_reduction():
@@ -300,3 +326,35 @@ def test_build_session_update_payload_carries_reasoning_and_image():
 
     assert cleared["reasoning"] is None
     assert cleared["image"] is None
+
+
+@pytest.mark.parametrize(
+    "image_url",
+    ["data:image/png;base64,aGVsbG8=", "data:image/svg+xml;base64,PHN2Zy8+", "DATA:IMAGE/JPEG;BASE64,aGVsbG8="],
+)
+def test_validate_image_data_uri_takes_a_base64_image(image_url):
+    validate_image_data_uri(image_url)
+
+
+def test_validate_image_data_uri_takes_up_to_20_mib_and_rejects_more():
+    image = "data:image/png;base64," + base64.b64encode(bytes(20 * 1024 * 1024)).decode()
+    validate_image_data_uri(image)
+    # Like Boson, it estimates the size from the base64 length (len * 3 // 4), with two bytes of slack.
+    validate_image_data_uri(image + "AA")
+    with pytest.raises(ValueError, match="20 MB"):
+        validate_image_data_uri(image + "AAA")
+
+
+@pytest.mark.parametrize(
+    ("image_url", "message"),
+    [
+        ("data:image/svg+xml,<svg/>", "must be base64-encoded"),
+        ("data:text/plain;base64,aGVsbG8=", "data URI of an image"),
+        ("https://example.com/cat.png", "data URI of an image"),
+        ("", "data URI of an image"),
+        (None, "data URI of an image"),
+    ],
+)
+def test_validate_image_data_uri_rejects_an_image_boson_cannot_take(image_url, message):
+    with pytest.raises(ValueError, match=message):
+        validate_image_data_uri(image_url)

@@ -74,7 +74,6 @@ llm = BosonRealtimeLLMService(
     url=os.environ["BOSON_REALTIME_URL"],
     api_key=os.environ["BOSON_API_KEY"],
     model=os.environ["BOSON_REALTIME_MODEL"],
-    voice="default",
     instructions="You are a concise and helpful voice assistant.",
 )
 ```
@@ -351,6 +350,40 @@ default.
 Leave `reasoning_effort` out for a model that does not reason, such as
 `higgs-realtime`: it rejects either value, and the session does not start.
 
+## Use text-only output
+
+Pass `output_modalities=["text"]` when constructing the service. Text-only
+sessions emit streamed `LLMTextFrame` objects and no audio frames.
+
+The service supports exactly one session output modality: `["audio"]` or
+`["text"]`. Mixed output modalities and per-response modality overrides are not
+supported.
+
+## Send an image
+
+Call `send_image` to add an image to the conversation as a user message. Pass
+the image as a data URI:
+
+```python
+import base64
+
+
+async def show_image(llm, png_bytes: bytes) -> str:
+    data = base64.b64encode(png_bytes).decode("ascii")
+    return await llm.send_image(f"data:image/png;base64,{data}")
+```
+
+Only a base64 data URI of an image of at most 20 MB is accepted; anything else
+raises `ValueError` before it is sent.
+
+The image starts no response. The model sees it with the user's next turn.
+`send_image` returns the id of the conversation item, and
+`on_conversation_item_created` fires with that id once the image has been
+added.
+
+A model that takes no image input rejects the image. The rejection reaches
+the pipeline as a non-fatal `ErrorFrame`, and the session continues.
+
 ## Stream camera or screen frames
 
 When a transport delivers video to the service, Pipecat sends its frames to
@@ -374,15 +407,6 @@ default when a single picture has to be read closely. Call
 
 Leave `image_input_mode` out for a model that takes no images, such as
 `higgs-realtime`: it rejects either value, and the session does not start.
-
-## Use text-only output
-
-Pass `output_modalities=["text"]` when constructing the service. Text-only
-sessions emit streamed `LLMTextFrame` objects and no audio frames.
-
-The service supports exactly one session output modality: `["audio"]` or
-`["text"]`. Mixed output modalities and per-response modality overrides are not
-supported.
 
 ## Handle session events
 
@@ -421,7 +445,7 @@ Optional session settings supported by Higgs Realtime:
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `voice` | `"default"` | Voice preset or voice ID used for audio output. |
+| `voice` | Not set | Voice preset or voice ID used for audio output. When omitted, the server default is used. |
 | `instructions` | Helpful assistant prompt | System instructions used to initialize the conversation. |
 | `output_modalities` | `["audio"]` | Exactly `["audio"]` or `["text"]`. |
 | `temperature` | Not set | Optional sampling temperature. When omitted, the server default is used. |

@@ -7,8 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- `voice` is no longer sent unless you set it. `BosonRealtimeLLMService(voice=...)` now defaults to `None`, and `session.update` leaves `audio.output.voice` out, so the session speaks with the Boson Realtime server's default voice. Previously the service sent `"voice": "default"` for every session that did not choose one. Pass `voice="default"` to keep that voice.
+
 ### Added
 
+- `BosonRealtimeLLMService.send_image` adds an image to the conversation as a user message, from a base64 data URI of at most 20 MB. Anything else raises `ValueError` before it is sent; an image over about 24 MiB would otherwise go over Boson's 32 MiB websocket message limit and end the session. The image starts no response; the model sees it with the user's next turn. A model that takes no image input rejects it with a non-fatal `ErrorFrame`, and the session continues.
 - `reasoning_effort` (`"on"` or `"off"`) sets whether a reasoning model such as `higgs-realtime-1.5` thinks before it answers, and `set_reasoning_effort()` changes it during a session. A Pipecat settings update that sets `session_properties.reasoning` is applied too; an OpenAI effort level, which Boson rejects, is dropped with a warning.
 - `image_input_mode` (`"image"` or `"video"`) sets how the images of the conversation are given to the model, and `set_image_input_mode()` changes it during a session. Set `"video"` when a transport delivers camera or screen frames to the service.
 - `input_audio_transcription_keywords` lists words to bias the user transcript toward, and `set_input_audio_transcription_keywords()` replaces the list during a session. A list in the `input_audio_transcription` dictionary (`keywords`, or its alias `keyterms`) is sent as given, and a Pipecat settings update of the transcription keeps the list.
