@@ -7,6 +7,19 @@ number, so ``llm.py`` never branches on a version. No side effects beyond the im
 
 from __future__ import annotations
 
+
+__all__ = [
+    "HANDLE_CONTEXT_TAKES_DIRECTION",
+    "SENTENCE_TEXT",
+    "USER_AGGREGATOR_FORWARDS_APPENDS",
+    "FunctionSchema",
+    "ToolsSchema",
+    "assert_given",
+    "forget_answered_call",
+    "is_given",
+    "resolved",
+]
+
 import inspect
 from typing import Any
 
@@ -18,6 +31,13 @@ try:  # pipecat-ai 1.8 moved these from pipecat.services.settings.
     from pipecat.utils.types import assert_given, is_given
 except ImportError:
     from pipecat.services.settings import assert_given, is_given
+
+try:  # pipecat-ai 1.14 moved these to pipecat.adapters.llm.schemas; importing the old path warns there.
+    from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+    from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+except ImportError:
+    from pipecat.adapters.schemas.function_schema import FunctionSchema
+    from pipecat.adapters.schemas.tools_schema import ToolsSchema
 
 try:  # pipecat-ai 1.13 renamed AggregationType to TextType, and aggregated_by to text_type.
     from pipecat.frames.frames import TextType
@@ -34,15 +54,6 @@ HANDLE_CONTEXT_TAKES_DIRECTION = "direction" in inspect.signature(OpenAIRealtime
 # pipecat-ai 1.17's user aggregator passes an LLMMessagesAppendFrame on to a realtime service;
 # the assistant aggregator adds it to the context.
 USER_AGGREGATOR_FORWARDS_APPENDS = hasattr(LLMUserAggregator, "_realtime_handle_messages_append")
-__all__ = [
-    "HANDLE_CONTEXT_TAKES_DIRECTION",
-    "SENTENCE_TEXT",
-    "USER_AGGREGATOR_FORWARDS_APPENDS",
-    "assert_given",
-    "forget_answered_call",
-    "is_given",
-    "resolved",
-]
 
 
 async def resolved(value: Any) -> Any:
