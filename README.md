@@ -268,6 +268,45 @@ and registers the handlers for the Higgs Realtime session, while
 `LLMContext` keeps the tool definitions with the conversation state. After the
 function completes, Higgs Realtime continues the response with its result.
 
+### Time out or cancel a slow call
+
+On an asynchronous model such as `higgs-realtime-1.5`, the model keeps talking
+while a tool runs. Two of Pipecat's own tool options bound a call and let the
+model stop it:
+
+```python
+llm.register_function(
+    "search_flights",
+    search_flights,
+    cancel_on_interruption=False,
+    timeout_secs=20,
+    cancellable_by_llm=True,
+)
+```
+
+The same options work in `@tool_options` on a direct function. The service's
+`function_call_timeout_secs` sets the timeout of every tool that has none.
+
+- **`timeout_secs`**: when the call runs past it, Higgs Realtime tells the
+  model the call timed out, and the model usually tells the user and tries
+  again. The tool keeps running, and a result that arrives later is still
+  accepted, so a tool should be safe to run twice. Only an asynchronous model
+  applies the timeout. Pipecat's own tool timer is not used with this service,
+  so with any other model a tool runs until it returns.
+- **`cancellable_by_llm=True`** (`pipecat-ai` 1.8 and later): the model can
+  cancel a running call, for example when the user no longer needs it. The
+  service then cancels that call's handler, which sees `asyncio.CancelledError`,
+  and sends nothing more for it. A call still waiting for its turn
+  (`run_in_parallel=False`) runs anyway, and its result is dropped. On
+  `pipecat-ai` 1.4 to 1.7, pass
+  `enable_async_tool_cancellation=True` to the service to make every tool with
+  `cancel_on_interruption=False` cancellable.
+
+Higgs Realtime gives the model its own `cancel_task` tool and tells it which
+tools can be cancelled, so don't name a tool `cancel_task` or describe that
+yourself. Pipecat's `cancel_<tool>` tools and cancellation instructions are not
+sent. A tool registered after the session starts sends its options at once.
+
 ### Use server tools
 
 Higgs Realtime runs some tools on its own servers, such as `web_search`.

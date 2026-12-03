@@ -9,6 +9,7 @@ from pipecat_boson.realtime.config import (
     SAMPLE_RATE,
     SUPPORTED_SEMANTIC_EAGERNESS,
     UNSET,
+    boson_tool_fields,
     build_image_input,
     build_input_audio_transcription,
     build_noise_reduction,
@@ -21,6 +22,7 @@ from pipecat_boson.realtime.config import (
     resolve_output_modalities,
     split_whole_samples,
     validate_image_data_uri,
+    with_boson_tool_fields,
 )
 
 
@@ -358,3 +360,57 @@ def test_validate_image_data_uri_takes_up_to_20_mib_and_rejects_more():
 def test_validate_image_data_uri_rejects_an_image_boson_cannot_take(image_url, message):
     with pytest.raises(ValueError, match=message):
         validate_image_data_uri(image_url)
+
+
+@pytest.mark.parametrize(
+    ("timeout_secs", "cancellable", "expected"),
+    [
+        (30, True, {"timeout_sec": 30, "cancellable": True}),
+        (2.5, False, {"timeout_sec": 2.5}),
+        (None, True, {"cancellable": True}),
+        (None, False, {}),
+        # Pipecat reads 0 as no timeout, and Boson takes only a number above 0.
+        (0, False, {}),
+        (-1, False, {}),
+    ],
+)
+def test_boson_tool_fields(timeout_secs, cancellable, expected):
+    assert boson_tool_fields(timeout_secs=timeout_secs, cancellable=cancellable) == expected
+
+
+def test_with_boson_tool_fields_adds_fields_to_the_named_function_tool_only():
+    slow = {"type": "function", "name": "slow", "parameters": {}}
+    fast = {"type": "function", "name": "fast", "parameters": {}}
+    search = {"type": "web_search"}
+    tools = [slow, fast, search]
+
+    result = with_boson_tool_fields(
+        tools,
+        {"slow": {"timeout_sec": 30, "cancellable": True}, "web_search": {"timeout_sec": 1}},
+    )
+
+    assert result == [{**slow, "timeout_sec": 30, "cancellable": True}, fast, search]
+    assert tools == [slow, fast, search]
+    assert "timeout_sec" not in slow
+
+
+def test_with_boson_tool_fields_gives_a_tool_without_an_entry_the_catch_all_entry():
+    tools = [
+        {"type": "function", "name": "slow"},
+        {"type": "function", "name": "quick"},
+        {"type": "web_search"},
+    ]
+
+    result = with_boson_tool_fields(tools, {"quick": {}, None: {"timeout_sec": 12}})
+
+    assert result == [
+        {"type": "function", "name": "slow", "timeout_sec": 12},
+        {"type": "function", "name": "quick"},
+        {"type": "web_search"},
+    ]
+
+
+def test_with_boson_tool_fields_keeps_a_field_the_tool_already_carries():
+    tool = {"type": "function", "name": "slow", "timeout_sec": 5, "cancellable": False}
+
+    assert with_boson_tool_fields([tool], {"slow": {"timeout_sec": 30, "cancellable": True}}) == [tool]

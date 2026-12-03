@@ -51,6 +51,7 @@ from ._compat import (
     SENTENCE_TEXT,
     USER_AGGREGATOR_FORWARDS_APPENDS,
     assert_given,
+    cancel_function_call,
     forget_answered_call,
     is_given,
     resolved,
@@ -62,6 +63,7 @@ from .config import (
     SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_SEMANTIC_EAGERNESS,
     UNSET,
+    boson_tool_fields,
     build_image_input,
     build_input_audio_transcription,
     build_noise_reduction,
@@ -74,6 +76,7 @@ from .config import (
     resolve_output_modalities,
     split_whole_samples,
     validate_image_data_uri,
+    with_boson_tool_fields,
 )
 
 
@@ -126,6 +129,7 @@ _BOSON_SERVER_EVENT_HANDLERS = {
     "response.output_text.delta": "_handle_evt_text_delta",
     "response.output_audio_transcript.delta": "_handle_evt_audio_transcript_delta",
     "response.function_call_arguments.done": "_handle_evt_function_call_arguments_done",
+    "response.function_call.cancel": "_handle_evt_function_call_cancel",
     "response.created": "_handle_evt_response_created",
     "response.done": "_handle_evt_response_done",
     "should_end_call": "_handle_evt_should_end_call",
@@ -227,7 +231,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                 either value.
             query_params: Optional query parameters to merge into ``url``.
             **kwargs: Additional arguments passed to Pipecat's OpenAI realtime
-                base service.
+                base service, except ``function_call_timeout_secs``: Boson
+                takes it as each tool's default ``timeout_sec``, which only
+                an asynchronous model applies.
         """
 
         output_modalities = resolve_output_modalities(output_modalities)
@@ -250,6 +256,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         pipecat_transcription = _to_pipecat_transcription(transcription_config)
         pipecat_noise_reduction = _to_pipecat_noise_reduction(noise_reduction_config)
         session_tools = None if tools is UNSET else tools
+        # Boson times tool calls out and offers its own cancel_task: Pipecat's timer and cancel tools must stay off.
+        default_tool_timeout = kwargs.pop("function_call_timeout_secs", None)
+        enable_async_tool_cancellation = kwargs.pop("enable_async_tool_cancellation", False)
         settings = self.Settings(
             model=model,
             system_instruction=instructions,
@@ -326,10 +335,16 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         # call_ids of tool calls the server runs itself (server tools such as
         # web_search). They are not ours to run or answer.
         self._boson_server_call_ids: deque[str] = deque(maxlen=_BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE)
+        # call_ids of tool calls the model cancelled; nothing more is sent for them.
+        self._boson_cancelled_call_ids: deque[str] = deque(maxlen=_BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE)
         self._boson_terminal_session_event_type: str | None = None
         self._boson_response_start_frame_active = False
         self._boson_warned_event_types: set[str | None] = set()
         self._boson_tts_started = False
+        # Per registered name (None is the catch-all): the registry entry, and the Boson fields its options ask for.
+        self._boson_tool_options: dict[str | None, tuple[Any, dict[str, Any]]] = {}
+        self._boson_enable_async_tool_cancellation = enable_async_tool_cancellation
+        self._boson_default_tool_timeout: float | None = default_tool_timeout
 
         if session_tools is not None:
             self._sync_registered_tool_handlers(session_tools)
@@ -439,6 +454,11 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
     async def _handle_function_call_result(self, frame: FunctionCallResultFrame) -> None:
         """Send a tool's result as pipecat-ai 1.13 produces it, dropping progress updates Boson can't take."""
 
+        if frame.tool_call_id in self._boson_cancelled_call_ids:
+            logger.debug(f"Dropping the result of {frame.function_name}: the model cancelled the call")
+            # The frame still reaches the assistant aggregator, which must not ask for a reply to it.
+            frame.run_llm = False
+            return
         is_final = frame.properties.is_final if frame.properties else True
         if not is_final and not self.accepts_intermediate_function_call_results:
             logger.warning(
@@ -446,6 +466,53 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             )
             return
         await super()._handle_function_call_result(frame)
+
+    def register_function(self, *args, **kwargs) -> None:
+        """Register a tool's handler; its ``timeout_secs`` is sent to Boson, which times the call out.
+
+        Only an asynchronous model applies it: at the deadline Boson tells the model the call timed out, and the tool
+        keeps running. Pipecat's own timer never starts, on any model.
+        """
+
+        super().register_function(*args, **kwargs)
+        self._after_tool_registered()
+
+    def _register_direct_function(self, *args, **kwargs) -> None:
+        super()._register_direct_function(*args, **kwargs)
+        self._after_tool_registered()
+
+    def _after_tool_registered(self) -> None:
+        """Move a new registration's options to Boson, and send them when they change on a live session."""
+
+        before = {name: fields for name, (_, fields) in self._boson_tool_options.items() if fields}
+        after = {name: fields for name, fields in self._move_tool_options_to_boson().items() if fields}
+        if after != before and self._websocket is not None:
+            # Pipecat's timer is now off, and Boson learns a tool's options only from a session.update.
+            self.create_task(self._send_session_update())
+
+    def _move_tool_options_to_boson(self) -> dict[str | None, dict[str, Any]]:
+        """Move new registrations' options to Boson, clearing Pipecat's copies so its timer and cancel tools stay off.
+
+        Returns the Boson fields of each registered tool by name (``None`` is the catch-all handler).
+        """
+
+        options = {}
+        for name, item in self._functions.items():
+            entry = self._boson_tool_options.get(name)
+            if entry is None or entry[0] is not item:
+                # Pipecat's rule for enable_async_tool_cancellation: every async tool is cancellable.
+                cancellable = getattr(item, "cancellable_by_llm", False) or (
+                    self._boson_enable_async_tool_cancellation and not item.cancel_on_interruption
+                )
+                fields = boson_tool_fields(
+                    timeout_secs=item.timeout_secs or self._boson_default_tool_timeout, cancellable=cancellable
+                )
+                entry = (item, fields)
+                item.timeout_secs = None
+                item.cancellable_by_llm = False
+            options[name] = entry
+        self._boson_tool_options = options
+        return {name: fields for name, (_, fields) in options.items()}
 
     async def _send_tool_result(self, tool_call_id: str, result: str):
         """Send Pipecat's already-serialized tool result on the Boson wire."""
@@ -603,6 +670,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                 tools = llm_invocation_params["tools"]
             if llm_invocation_params["system_instruction"]:
                 instructions = llm_invocation_params["system_instruction"]
+
+        # Moved here too: Pipecat adds its built-in tools to the registry without registering them.
+        tools = with_boson_tool_fields(tools, self._move_tool_options_to_boson())
 
         payload = build_session_update_payload(
             event_id=f"session_update_{uuid.uuid4().hex}",
@@ -1296,6 +1366,20 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         if getattr(evt, "call_id", None) in self._boson_server_call_ids:
             return
         await super()._handle_evt_function_call_arguments_done(evt)
+
+    def _handle_evt_function_call_cancel(self, evt) -> None:
+        """Stop the tool call the model cancelled (``cancel_task``); Boson needs no output for it."""
+
+        call_id = evt.call_id
+        logger.debug(f"Boson cancelled tool call {call_id}")
+        # A call that has not started yet (run_in_parallel=False) still runs, so its result is dropped here.
+        self._boson_cancelled_call_ids.append(call_id)
+        # Settled for Pipecat's realtime base too, or it answers the call with "CANCELLED", from the cancel it
+        # broadcasts (pipecat-ai 1.13+) or from the context (before 1.13).
+        forget_answered_call(self, call_id)
+        self._completed_tool_calls.add(call_id)
+        # Pipecat waits up to a second for the handler to stop, which must not hold up the events after this one.
+        self.create_task(cancel_function_call(self, call_id))
 
     def _current_model(self) -> str:
         if is_given(self._settings.model) and self._settings.model:

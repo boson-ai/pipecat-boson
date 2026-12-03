@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from pipecat.adapters.schemas.function_schema import FunctionSchema
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from pipecat.adapters.schemas.tools_schema import AdapterType, ToolsSchema
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     AggregatedTextFrame,
@@ -68,6 +68,14 @@ from pipecat_boson.realtime._compat import (
 )
 from pipecat_boson.realtime.config import DEFAULT_TURN_DETECTION, SAMPLE_RATE, validate_image_data_uri
 
+
+try:  # pipecat-ai 1.16 moved tool_options to pipecat.adapters.llm.schemas, leaving a deprecated alias.
+    from pipecat.adapters.llm.schemas.direct_function import tool_options
+except ImportError:
+    from pipecat.adapters.schemas.direct_function import tool_options
+
+# pipecat-ai 1.8 added cancellable_by_llm; before it, only a dict tool can say a tool is cancellable.
+CANCELLABLE_BY_LLM = "cancellable_by_llm" in inspect.signature(tool_options).parameters
 
 # pipecat-ai >= 1.8.0 gives run_test() a 1-second default budget for the pipeline
 # to start, which a cold CI runner can exceed. It is only an upper bound, so raise
@@ -2435,6 +2443,301 @@ async def test_wire_and_handler_registry_agree_across_a_sequence_of_updates():
     assert await agree()
 
 
+_CANCELLABLE_OPTION = {"cancellable_by_llm": True} if CANCELLABLE_BY_LLM else {}
+_CANCELLABLE_FIELD = {"cancellable": True} if CANCELLABLE_BY_LLM else {}
+
+
+@tool_options(cancel_on_interruption=False, timeout_secs=30, **_CANCELLABLE_OPTION)
+async def slow_lookup(params, query: str = "") -> None:
+    """Look something up slowly.
+
+    Args:
+        query: What to look up.
+    """
+
+
+def sent_tools_by_name(service):
+    return {tool["name"]: tool for tool in service.sent[-1]["session"]["tools"] if "name" in tool}
+
+
+def boson_fields(tool):
+    return {key: tool[key] for key in ("timeout_sec", "cancellable") if key in tool}
+
+
+@pytest.mark.asyncio
+async def test_tool_options_reach_boson_on_that_tool_only():
+    service = CapturingBosonRealtimeLLMService(tools=[slow_lookup, weather_tool])
+
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+    assert boson_fields(tools["weather_tool"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_register_function_options_reach_boson():
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights])
+
+    async def handler(params):
+        return None
+
+    service.register_function(
+        "search_flights", handler, cancel_on_interruption=False, timeout_secs=12, **_CANCELLABLE_OPTION
+    )
+    await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["search_flights"]) == {"timeout_sec": 12, **_CANCELLABLE_FIELD}
+
+
+@pytest.mark.asyncio
+async def test_the_service_timeout_is_each_tools_default():
+    service = CapturingBosonRealtimeLLMService(tools=[slow_lookup, weather_tool], function_call_timeout_secs=20)
+
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+    assert boson_fields(tools["weather_tool"]) == {"timeout_sec": 20}
+
+
+@pytest.mark.asyncio
+async def test_registering_a_tool_again_without_options_drops_its_boson_fields():
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights])
+
+    async def handler(params):
+        return None
+
+    service.register_function("search_flights", handler, cancel_on_interruption=False, timeout_secs=12)
+    service.register_function("search_flights", handler)
+    await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["search_flights"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_custom_tool_keeps_the_boson_fields_it_carries():
+    # A raw tool definition goes in custom_tools (a dict in the tools list is not a Pipecat tool). It is
+    # the way to mark a tool cancellable on pipecat-ai before 1.8.
+    lookup = {
+        "type": "function",
+        "name": "lookup",
+        "description": "Look something up.",
+        "parameters": {"type": "object", "properties": {}},
+        "timeout_sec": 5,
+        "cancellable": True,
+    }
+    service = CapturingBosonRealtimeLLMService(
+        tools=ToolsSchema(standard_tools=[weather_tool], custom_tools={AdapterType.OPENAI: [dict(lookup)]})
+    )
+
+    await service._send_session_update()
+
+    assert sent_tools_by_name(service)["lookup"] == lookup
+
+
+@pytest.mark.asyncio
+async def test_a_tool_without_options_is_sent_without_boson_fields():
+    service = CapturingBosonRealtimeLLMService(tools=[weather_tool])
+
+    await service._send_session_update()
+
+    assert sorted(sent_tools_by_name(service)["weather_tool"]) == ["description", "name", "parameters", "type"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("set_by", ["frame", "settings update"])
+async def test_tools_set_at_runtime_carry_their_options(set_by):
+    service = CapturingBosonRealtimeLLMService(tools=[weather_tool])
+
+    if set_by == "frame":
+        await service.process_frame(LLMSetToolsFrame(tools=[slow_lookup]), FrameDirection.DOWNSTREAM)
+    else:
+        await service._update_settings(
+            service.Settings(session_properties=events.SessionProperties(tools=[slow_lookup]))
+        )
+        # Pipecat registers the handlers of tools set this way on the next context frame, as on its own
+        # realtime service. On a live session the registration then sends their options.
+        service._sync_registered_tool_handlers(None)
+        await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+
+
+@pytest.mark.asyncio
+async def test_tools_a_context_advertises_carry_their_options():
+    service = CapturingBosonRealtimeLLMService()
+    context = LLMContext([], tools=ToolsSchema(standard_tools=[slow_lookup, weather_tool]))
+    service._context = context
+    # What Pipecat does when the context frame arrives.
+    service._sync_registered_tool_handlers(context.tools)
+
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["slow_lookup"]) == {"timeout_sec": 30, **_CANCELLABLE_FIELD}
+    assert boson_fields(tools["weather_tool"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_an_unregistered_tools_options_are_not_sent():
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights])
+
+    async def handler(params):
+        return None
+
+    service.register_function("search_flights", handler, cancel_on_interruption=False, timeout_secs=12)
+    service.unregister_function("search_flights")
+    await service._send_session_update()
+
+    assert boson_fields(sent_tools_by_name(service)["search_flights"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_catch_all_handlers_options_reach_the_tools_it_runs():
+    # A tool advertised without a handler of its own runs on the catch-all handler (name None).
+    search_flights = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = CapturingBosonRealtimeLLMService(tools=[search_flights, weather_tool])
+
+    async def handler(params):
+        return None
+
+    service.register_function(None, handler, cancel_on_interruption=False, timeout_secs=12)
+    await service._send_session_update()
+
+    tools = sent_tools_by_name(service)
+    assert boson_fields(tools["search_flights"]) == {"timeout_sec": 12}
+    assert boson_fields(tools["weather_tool"]) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancellable_by", ["tool option", "enable_async_tool_cancellation"])
+async def test_boson_gets_no_cancel_tools_or_cancel_text_from_pipecat(cancellable_by):
+    # Boson gives the model its own cancel_task for a cancellable tool. Pipecat's cancel tools would be a second
+    # way, and with a context that advertises no tools they were the only tools Boson was offered.
+    flag = {"enable_async_tool_cancellation": True} if cancellable_by != "tool option" else {}
+
+    @tool_options(cancel_on_interruption=False)
+    async def background_lookup(params, query: str = "") -> None:
+        """Look something up in the background.
+
+        Args:
+            query: What to look up.
+        """
+
+    service = PipelineBosonService(tools=[slow_lookup, background_lookup, weather_tool], **flag)
+    context = LLMContext([{"role": "user", "content": "Look something up."}])
+
+    async with running_pipeline(service, context):
+        pass
+
+    session = [message for message in service.sent if message["type"] == "session.update"][-1]["session"]
+    tools = {tool["name"]: tool for tool in session["tools"]}
+    assert sorted(tools) == ["background_lookup", "slow_lookup", "weather_tool"]
+    # The flag is Pipecat's way to make every async tool (cancel_on_interruption=False) cancellable.
+    assert boson_fields(tools["slow_lookup"]) == {
+        "timeout_sec": 30,
+        **({"cancellable": True} if flag else {}),
+        **_CANCELLABLE_FIELD,
+    }
+    assert boson_fields(tools["background_lookup"]) == ({"cancellable": True} if flag else {})
+    assert boson_fields(tools["weather_tool"]) == {}
+    assert "ASYNC TOOL CANCELLATION" not in session["instructions"]
+    assert registered_tool_names(service) == ["background_lookup", "slow_lookup", "weather_tool"]
+
+
+@pytest.mark.asyncio
+async def test_options_registered_mid_session_are_sent_to_boson_at_once():
+    # Pipecat's timer is off, so until Boson has the timeout the call would have none.
+    schema = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service = PipelineBosonService(tools=[schema, weather_tool])
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async def handler(params):
+        return None
+
+    async with running_pipeline(service, context):
+        before = len(service.sent)
+        service.register_function("weather_tool", handler)
+        await asyncio.sleep(0.1)
+        assert "session.update" not in sent_types(service)[before:]
+
+        service.register_function("search_flights", handler, cancel_on_interruption=False, timeout_secs=30)
+        await wait_until(lambda: "session.update" in sent_types(service)[before:])
+        await asyncio.sleep(0.1)
+
+    updates = [message for message in service.sent[before:] if message["type"] == "session.update"]
+    assert len(updates) == 1
+    tools = {tool["name"]: tool for tool in updates[0]["session"]["tools"]}
+    assert boson_fields(tools["search_flights"]) == {"timeout_sec": 30}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tool timeout",
+        "service timeout",
+        "registered mid-session",
+        "direct function registered mid-session",
+        "catch-all handler",
+    ],
+)
+async def test_pipecat_never_times_out_a_tool_boson_times(case):
+    # Boson tells the model the call timed out and accepts its result later. Pipecat's own timer
+    # would cancel the tool and answer for it, so it must never start.
+    schema = FunctionSchema(name="search_flights", description="Search flights.", properties={}, required=[])
+    service_timeout = {"function_call_timeout_secs": 0.05} if case == "service timeout" else {}
+    service = PipelineBosonService(tools=[schema], **service_timeout)
+    finished = []
+
+    async def search(params):
+        await asyncio.sleep(0.3)
+        finished.append(params.function_name)
+        await params.result_callback({"flights": 3})
+
+    @tool_options(cancel_on_interruption=False, timeout_secs=0.05)
+    async def search_flights(params, to: str = "") -> None:
+        """Search flights.
+
+        Args:
+            to: Where to fly.
+        """
+        await search(params)
+
+    def register():
+        if case.startswith("direct function"):
+            service.register_direct_function(search_flights)
+            return
+        name = None if case == "catch-all handler" else "search_flights"
+        tool_timeout = {} if service_timeout else {"timeout_secs": 0.05}
+        service.register_function(name, search, cancel_on_interruption=False, **tool_timeout)
+
+    mid_session = case.endswith("mid-session")
+    if not mid_session:
+        register()
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async with running_pipeline(service, context):
+        if mid_session:
+            sent = len(service.sent)
+            register()
+            await wait_until(lambda: "session.update" in sent_types(service)[sent:])
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        await call_tool(service, "search_flights", {"to": "Rome"})
+        await wait_until(lambda: "conversation.item.create:function_call_output" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+
+    after = service.sent[before:]
+    assert finished == ["search_flights"]
+    assert [message["type"] for message in after] == ["conversation.item.create", "response.create"]
+    assert after[0]["item"]["output"] == json.dumps({"flights": 3})
+
+
 @pytest.mark.asyncio
 async def test_server_executed_tool_calls_are_not_run_or_answered():
     # A server tool (web_search) arrives as a function_call with executor "server".
@@ -2720,24 +3023,156 @@ async def finish_last_response(service, response_id):
     )
 
 
-async def call_tool(service, name, arguments):
+async def call_tool(service, name, arguments, call_id="call_1"):
     """Boson's events for the model calling a tool: the call item, then its arguments."""
 
+    item_id = f"item_{call_id.removeprefix('call_')}"
     await service._dispatch_boson_server_event(
         {
             "type": "conversation.item.added",
-            "item": {"id": "item_1", "type": "function_call", "call_id": "call_1", "name": name},
+            "item": {"id": item_id, "type": "function_call", "call_id": call_id, "name": name},
         }
     )
     await service._dispatch_boson_server_event(
         {
             "type": "response.function_call_arguments.done",
-            "item_id": "item_1",
-            "call_id": "call_1",
+            "item_id": item_id,
+            "call_id": call_id,
             "name": name,
             "arguments": json.dumps(arguments),
         }
     )
+
+
+def function_call_outputs(messages):
+    return [
+        (message["item"]["call_id"], message["item"]["output"])
+        for message in messages
+        if message["type"] == "conversation.item.create" and message["item"]["type"] == "function_call_output"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_boson_cancel_stops_that_call_and_nothing_is_sent_for_it():
+    # On an asynchronous model, cancel_task makes Boson send response.function_call.cancel for one call. Boson
+    # needs no output for it, so the call stops, the other call of the same tool runs on, and nothing more is sent.
+    service = PipelineBosonService()
+    started, cancelled = [], []
+
+    async def search(params):
+        started.append(params.tool_call_id)
+        try:
+            await asyncio.sleep(0.3)
+        except asyncio.CancelledError:
+            cancelled.append(params.tool_call_id)
+            # A handler that still reports while it stops: the result must not reach Boson either.
+            await params.result_callback({"flights": "late"})
+            raise
+        await params.result_callback({"flights": 3})
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me two flights."}])
+
+    async with running_pipeline(service, context) as task:
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        await call_tool(service, "search_flights", {"to": "Rome"}, call_id="call_1")
+        await call_tool(service, "search_flights", {"to": "Oslo"}, call_id="call_2")
+        await wait_until(lambda: len(started) == 2)
+
+        await service._dispatch_boson_server_event({"type": "response.function_call.cancel", "call_id": "call_1"})
+        await wait_until(lambda: "response.create" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+        answered = len(service.sent)
+
+        # The user's next turn: Pipecat must not answer the cancelled call from the context either.
+        await task.queue_frame(LLMContextFrame(context))
+        await asyncio.sleep(0.3)
+
+    assert cancelled == ["call_1"]
+    assert [message["type"] for message in service.sent[before:answered]] == [
+        "conversation.item.create",
+        "response.create",
+    ]
+    assert function_call_outputs(service.sent[before:]) == [("call_2", json.dumps({"flights": 3}))]
+
+
+@pytest.mark.asyncio
+async def test_a_boson_cancel_of_a_call_still_queued_sends_nothing_for_it():
+    # With run_in_parallel=False a call waits for the one before it, so Pipecat has no task to cancel yet. The call
+    # still runs later; its result must not reach Boson (on pipecat-ai 1.13+ it went out as a system message, which
+    # Boson rejects).
+    service = PipelineBosonService(run_in_parallel=False)
+    ran = []
+
+    async def search(params):
+        ran.append(params.tool_call_id)
+        await asyncio.sleep(0.2)
+        await params.result_callback({"flights": 3})
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me two flights."}])
+
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        await call_tool(service, "search_flights", {"to": "Rome"}, call_id="call_1")
+        await call_tool(service, "search_flights", {"to": "Oslo"}, call_id="call_2")
+        await wait_until(lambda: ran)
+        await service._dispatch_boson_server_event({"type": "response.function_call.cancel", "call_id": "call_2"})
+        await asyncio.sleep(0.8)
+
+    assert [message["type"] for message in service.sent[before:]] == ["conversation.item.create", "response.create"]
+    assert function_call_outputs(service.sent[before:]) == [("call_1", json.dumps({"flights": 3}))]
+
+
+@pytest.mark.asyncio
+async def test_a_boson_cancel_does_not_hold_up_the_events_after_it():
+    # Pipecat waits up to a second for a cancelled handler to stop. That wait must not hold the receive loop.
+    service = PipelineBosonService()
+    started, cancelled = [], []
+
+    async def search(params):
+        started.append(params.tool_call_id)
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.5)  # cleanup, such as closing a client
+            cancelled.append(params.tool_call_id)
+            raise
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_0")
+        await call_tool(service, "search_flights", {"to": "Rome"})
+        await wait_until(lambda: started)
+        start = asyncio.get_running_loop().time()
+        await service._dispatch_boson_server_event({"type": "response.function_call.cancel", "call_id": "call_1"})
+        held = asyncio.get_running_loop().time() - start
+        await wait_until(lambda: cancelled)
+
+    assert held < 0.2
+
+
+@pytest.mark.asyncio
+async def test_a_boson_cancel_for_a_call_that_is_not_running_does_nothing():
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        for _ in range(2):
+            handled = await service._dispatch_boson_server_event(
+                {"type": "response.function_call.cancel", "call_id": "call_unknown"}
+            )
+        await asyncio.sleep(0.2)
+
+    assert handled
+    assert service.sent[before:] == []
+    assert "response.function_call.cancel" not in service._boson_warned_event_types
 
 
 @pytest.mark.asyncio

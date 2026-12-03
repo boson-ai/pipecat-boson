@@ -34,11 +34,19 @@ HANDLE_CONTEXT_TAKES_DIRECTION = "direction" in inspect.signature(OpenAIRealtime
 # pipecat-ai 1.17's user aggregator passes an LLMMessagesAppendFrame on to a realtime service;
 # the assistant aggregator adds it to the context.
 USER_AGGREGATOR_FORWARDS_APPENDS = hasattr(LLMUserAggregator, "_realtime_handle_messages_append")
+
+# pipecat-ai 1.17 made cancelling one call public, replacing _cancel_function_calls_by_tool_call_id.
+_CANCEL_ONE_CALL_METHOD = (
+    "cancel_function_call"
+    if hasattr(OpenAIRealtimeLLMService, "cancel_function_call")
+    else "_cancel_function_calls_by_tool_call_id"
+)
 __all__ = [
     "HANDLE_CONTEXT_TAKES_DIRECTION",
     "SENTENCE_TEXT",
     "USER_AGGREGATOR_FORWARDS_APPENDS",
     "assert_given",
+    "cancel_function_call",
     "forget_answered_call",
     "is_given",
     "resolved",
@@ -49,6 +57,12 @@ async def resolved(value: Any) -> Any:
     """``value``, awaited if it is awaitable; the realtime adapter is async from pipecat-ai 1.13."""
 
     return await value if inspect.isawaitable(value) else value
+
+
+async def cancel_function_call(service: Any, tool_call_id: str) -> None:
+    """Cancel one of ``service``'s running tool calls by id, without asking the LLM for a reply."""
+
+    await getattr(service, _CANCEL_ONE_CALL_METHOD)(tool_call_id)
 
 
 def forget_answered_call(service: Any, tool_call_id: str) -> None:
