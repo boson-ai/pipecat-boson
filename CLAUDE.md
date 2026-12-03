@@ -161,6 +161,20 @@ logged as expected rather than surfaced as an error frame.
   session: they survive a reconnect and reset only when the input rate changes.
   Input Pipecat drops while audio input is paused still goes through the split in
   `process_frame`, so the half sample stays in step.
+- Function tools carry Boson's `timeout_sec` and `cancellable`, which only an
+  asynchronous model (`higgs-realtime-1.5`) applies. They come from Pipecat's
+  `timeout_secs` / `cancellable_by_llm`, read at registration by
+  `_claim_tool_options`, which also clears Pipecat's copies; `__init__` takes
+  `function_call_timeout_secs` and `enable_async_tool_cancellation` out of the
+  kwargs. So Pipecat's tool timer and its `cancel_<tool>` tools never start, on
+  any model: Boson times the call out (and still takes a late result), and
+  gives the model its own `cancel_task`. `_send_session_update` adds the fields
+  once, after the tools are chosen. A registration on a live session that
+  changes them sends a `session.update`.
+- `response.function_call.cancel` (`call_id`) cancels that one call by id
+  (`_compat.cancel_function_call`) and sends nothing for it. The call is first
+  forgotten and marked completed in Pipecat's records, or Pipecat answers it
+  with `"CANCELLED"` (from its own cancel on 1.13+, from the context before).
 
 ## Conventions
 
