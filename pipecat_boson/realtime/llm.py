@@ -12,8 +12,6 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 from loguru import logger
-from pipecat.adapters.schemas.function_schema import FunctionSchema
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.utils import create_stream_resampler
 from pipecat.frames.frames import (
     AggregatedTextFrame,
@@ -50,6 +48,8 @@ from ._compat import (
     HANDLE_CONTEXT_TAKES_DIRECTION,
     SENTENCE_TEXT,
     USER_AGGREGATOR_FORWARDS_APPENDS,
+    FunctionSchema,
+    ToolsSchema,
     assert_given,
     cancel_function_call,
     forget_answered_call,
