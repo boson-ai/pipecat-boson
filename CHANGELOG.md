@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Changed
 
 - `voice` is no longer sent unless you set it. `BosonRealtimeLLMService(voice=...)` now defaults to `None`, and `session.update` leaves `audio.output.voice` out, so the session speaks with the Boson Realtime server's default voice. Previously the service sent `"voice": "default"` for every session that did not choose one. Pass `voice="default"` to keep that voice.
@@ -20,7 +22,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `image_input_mode` (`"image"` or `"video"`) sets how the images of the conversation are given to the model, and `set_image_input_mode()` changes it during a session. Set `"video"` when a transport delivers camera or screen frames to the service.
 - `input_audio_transcription_keywords` lists words to bias the user transcript toward, and `set_input_audio_transcription_keywords()` replaces the list during a session. A list in the `input_audio_transcription` dictionary (`keywords`, or its alias `keyterms`) is sent as given, and a Pipecat settings update of the transcription keeps the list.
 
-None of the three is sent unless it is set, so sessions that do not use them are unchanged.
+None of `reasoning_effort`, `image_input_mode` or the transcription keywords is sent unless it is set, so sessions that do not use them are unchanged.
 
 ### Fixed
 
