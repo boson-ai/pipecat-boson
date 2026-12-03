@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -12,6 +13,10 @@ DEFAULT_OUTPUT_MODALITIES = ["audio"]
 VALID_OUTPUT_MODALITIES = ("text", "audio")
 MAX_OUTPUT_TOKENS_LIMIT = 4096
 SUPPORTED_SEMANTIC_EAGERNESS = ("auto",)
+IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
+_IMAGE_DATA_URI_START = re.compile(r"data:image/", re.IGNORECASE)
+_IMAGE_DATA_URI = re.compile(r"data:image/[\w.+-]+;base64,", re.IGNORECASE)
 
 UNSET = object()
 
@@ -30,6 +35,23 @@ def split_whole_samples(leftover: bytes, audio: bytes) -> tuple[bytes, bytes]:
     audio = leftover + audio
     cut = len(audio) - len(audio) % 2
     return audio[:cut], audio[cut:]
+
+
+def validate_image_data_uri(image_url: Any) -> None:
+    """Raise ``ValueError`` for an image Boson rejects before decoding it.
+
+    Boson estimates the decoded size from the base64 length, allowing two bytes of slack.
+    """
+
+    if not isinstance(image_url, str) or not _IMAGE_DATA_URI_START.match(image_url):
+        raise ValueError("image_url must be a data URI of an image, such as data:image/png;base64,...")
+    if not _IMAGE_DATA_URI.match(image_url):
+        raise ValueError("image_url must be base64-encoded, such as data:image/png;base64,...")
+    size = (len(image_url) - image_url.index(",") - 1) * 3 // 4
+    if size > IMAGE_MAX_BYTES + 2:
+        raise ValueError(
+            f"image_url holds about {size} bytes, over Boson's {IMAGE_MAX_BYTES // (1024 * 1024)} MB image limit"
+        )
 
 
 def normalize_ws_url(url: str, query_params: dict[str, str] | None = None) -> str:
