@@ -49,6 +49,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 from ._compat import (
     HANDLE_CONTEXT_TAKES_DIRECTION,
     SENTENCE_TEXT,
+    USER_AGGREGATOR_FORWARDS_APPENDS,
     assert_given,
     forget_answered_call,
     is_given,
@@ -693,7 +694,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
 
         if isinstance(frame, LLMMessagesAppendFrame):
             await super(OpenAIRealtimeLLMService, self).process_frame(frame, direction)
-            await self._handle_messages_append(frame)
+            if USER_AGGREGATOR_FORWARDS_APPENDS:
+                # The assistant aggregator adds it to the context.
+                await self._handle_append_intent(frame)
+                await self.push_frame(frame, direction)
+            else:
+                await self._handle_messages_append(frame)
             return
 
         if isinstance(frame, LLMSetToolsFrame):
@@ -741,8 +747,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         else:
             await super()._handle_context(context)
 
-    async def _handle_append_intent(self, frame: BosonMessagesAppendIntent) -> None:
-        """Handle a relayed append; the aggregator owns context membership."""
+    async def _handle_append_intent(self, frame: BosonMessagesAppendIntent | LLMMessagesAppendFrame) -> None:
+        """Send an append the aggregators add to the context: relayed, or passed on by pipecat-ai 1.17."""
 
         if self._context is None:
             # Aggregator will add these messages and push the first context.
@@ -756,10 +762,17 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
 
         if self._llm_needs_conversation_setup:
             await self._setup_conversation_if_needed()
+            # The aggregator may add these to the context only after this, so the setup left them out.
+            in_context = {id(message) for message in self._context.get_messages()}
+            missing = [message for message in frame.messages if id(message) not in in_context]
+            if missing and not self._llm_needs_conversation_setup:
+                await self._send_conversation_messages(missing)
         else:
             await self._send_conversation_messages(list(frame.messages))
 
         if frame.run_llm:
+            # This reply takes in everything sent before it, so the context push that follows owes no other.
+            self._results_awaiting_response = False
             await self._create_response()
 
     async def _handle_messages_append(self, frame: LLMMessagesAppendFrame) -> None:
@@ -791,11 +804,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             self._boson_known_messages[id(message)] = message
 
     def _warn_if_unrelayed_user_append(self, context: LLMContext) -> None:
-        """Warn once when typed text arrives only as a context push.
+        """Warn once when typed text arrives only as a context push, which gets no reply.
 
-        Place ``BosonMessagesAppendRelay`` before the user aggregator so
-        ``run_llm`` reaches this service. Without it, playground typed text and
-        ``LLMMessagesAppendFrame`` never get a deterministic reply.
+        Below pipecat-ai 1.17 the relay is missing; from 1.17 the aggregators are not in realtime mode.
         """
 
         messages = context.get_messages()
@@ -824,9 +835,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                 continue
             logger.warning(
                 "New user message reached BosonRealtimeLLMService only through an "
-                "LLMContextFrame. Place BosonMessagesAppendRelay immediately before "
-                "the user aggregator so typed text and LLMMessagesAppendFrame keep "
-                "run_llm and get a reply."
+                "LLMContextFrame, so it gets no reply. Below pipecat-ai 1.17, place "
+                "BosonMessagesAppendRelay immediately before the user aggregator; from "
+                "1.17, leave realtime_service_mode unset or True on the context aggregators."
             )
             self._boson_warned_unrelayed_append = True
             return

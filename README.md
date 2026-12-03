@@ -51,7 +51,7 @@ To use a local checkout from another `uv` project:
 uv add --editable ../pipecat-boson
 ```
 
-The package supports `pipecat-ai>=1.4.0,<1.17`. CI tests it against Pipecat 1.4.0, 1.7.0, 1.8.0, 1.12.0, 1.13.0, 1.15.0 and the newest 1.16 release.
+The package supports `pipecat-ai>=1.4.0,<1.18`. CI tests it against Pipecat 1.4.0, 1.7.0, 1.8.0, 1.12.0, 1.13.0, 1.15.0, 1.16.0 and the newest 1.17 release.
 
 ## Configure the connection
 
@@ -130,13 +130,18 @@ async def run_bot(transport, llm):
 server-driven turn lifecycle. Do not add separate STT or TTS services around
 `BosonRealtimeLLMService`.
 
-Place `BosonMessagesAppendRelay` immediately before the user aggregator whenever
-the pipeline may receive typed text (Pipecat playground / RTVI `send-text`) or
-an application `LLMMessagesAppendFrame`. The aggregator consumes append frames
-and only pushes an updated context when `run_llm` is true; the relay forwards a
-`BosonMessagesAppendIntent` so the service still sees `run_llm` and can reply
-(`run_llm=True`) or sync a note without interrupting speech (`run_llm=False`).
-Typed text needs the relay; without it those appends never reach the service.
+Below `pipecat-ai` 1.17, place `BosonMessagesAppendRelay` immediately before the
+user aggregator whenever the pipeline may receive typed text (Pipecat playground
+/ RTVI `send-text`) or an application `LLMMessagesAppendFrame`. The aggregator
+consumes append frames and only pushes an updated context when `run_llm` is
+true; the relay forwards a `BosonMessagesAppendIntent` so the service still sees
+`run_llm` and can reply (`run_llm=True`) or sync a note without interrupting
+speech (`run_llm=False`). Without the relay those appends never reach the
+service. From 1.17 the user aggregator passes appends on to the service itself
+while it is in realtime mode (the default, or `realtime_service_mode=True`), and
+the relay passes every frame through unchanged, so one pipeline works on both.
+An append with `run_llm=True` cancels a reply in progress and is answered at
+once, on 1.17 and, with the relay, below it.
 
 Call `run_bot(transport, llm)` from your application's async entry point.
 
