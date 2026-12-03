@@ -334,6 +334,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         # call_ids of tool calls the server runs itself (server tools such as
         # web_search). They are not ours to run or answer.
         self._boson_server_call_ids: deque[str] = deque(maxlen=_BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE)
+        # call_ids of tool calls the model cancelled; nothing more is sent for them.
+        self._boson_cancelled_call_ids: deque[str] = deque(maxlen=_BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE)
         self._boson_terminal_session_event_type: str | None = None
         self._boson_response_start_frame_active = False
         self._boson_warned_event_types: set[str | None] = set()
@@ -451,6 +453,11 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
     async def _handle_function_call_result(self, frame: FunctionCallResultFrame) -> None:
         """Send a tool's result as pipecat-ai 1.13 produces it, dropping progress updates Boson can't take."""
 
+        if frame.tool_call_id in self._boson_cancelled_call_ids:
+            logger.debug(f"Dropping the result of {frame.function_name}: the model cancelled the call")
+            # The frame still reaches the assistant aggregator, which must not ask for a reply to it.
+            frame.run_llm = False
+            return
         is_final = frame.properties.is_final if frame.properties else True
         if not is_final and not self.accepts_intermediate_function_call_results:
             logger.warning(
@@ -1349,16 +1356,19 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             return
         await super()._handle_evt_function_call_arguments_done(evt)
 
-    async def _handle_evt_function_call_cancel(self, evt) -> None:
+    def _handle_evt_function_call_cancel(self, evt) -> None:
         """Stop the tool call the model cancelled (``cancel_task``); Boson needs no output for it."""
 
         call_id = evt.call_id
         logger.debug(f"Boson cancelled tool call {call_id}")
+        # A call that has not started yet (run_in_parallel=False) still runs, so its result is dropped here.
+        self._boson_cancelled_call_ids.append(call_id)
         # Settled for Pipecat's realtime base too, or it answers the call with "CANCELLED", from the cancel it
         # broadcasts (pipecat-ai 1.13+) or from the context (before 1.13).
         forget_answered_call(self, call_id)
         self._completed_tool_calls.add(call_id)
-        await cancel_function_call(self, call_id)
+        # Pipecat waits up to a second for the handler to stop, which must not hold up the events after this one.
+        self.create_task(cancel_function_call(self, call_id))
 
     def _current_model(self) -> str:
         if is_given(self._settings.model) and self._settings.model:

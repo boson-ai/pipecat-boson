@@ -3082,18 +3082,80 @@ async def test_a_boson_cancel_stops_that_call_and_nothing_is_sent_for_it():
 
 
 @pytest.mark.asyncio
-async def test_a_boson_cancel_for_a_call_that_is_not_running_does_nothing():
-    service = CapturingBosonRealtimeLLMService()
-    service._context = LLMContext([])
+async def test_a_boson_cancel_of_a_call_still_queued_sends_nothing_for_it():
+    # With run_in_parallel=False a call waits for the one before it, so Pipecat has no task to cancel yet. The call
+    # still runs later; its result must not reach Boson (on pipecat-ai 1.13+ it went out as a system message, which
+    # Boson rejects).
+    service = PipelineBosonService(run_in_parallel=False)
+    ran = []
 
-    for _ in range(2):
-        handled = await service._dispatch_boson_server_event(
-            {"type": "response.function_call.cancel", "call_id": "call_unknown"}
-        )
+    async def search(params):
+        ran.append(params.tool_call_id)
+        await asyncio.sleep(0.2)
+        await params.result_callback({"flights": 3})
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me two flights."}])
+
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        await call_tool(service, "search_flights", {"to": "Rome"}, call_id="call_1")
+        await call_tool(service, "search_flights", {"to": "Oslo"}, call_id="call_2")
+        await wait_until(lambda: ran)
+        await service._dispatch_boson_server_event({"type": "response.function_call.cancel", "call_id": "call_2"})
+        await asyncio.sleep(0.8)
+
+    assert [message["type"] for message in service.sent[before:]] == ["conversation.item.create", "response.create"]
+    assert function_call_outputs(service.sent[before:]) == [("call_1", json.dumps({"flights": 3}))]
+
+
+@pytest.mark.asyncio
+async def test_a_boson_cancel_does_not_hold_up_the_events_after_it():
+    # Pipecat waits up to a second for a cancelled handler to stop. That wait must not hold the receive loop.
+    service = PipelineBosonService()
+    started, cancelled = [], []
+
+    async def search(params):
+        started.append(params.tool_call_id)
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.5)  # cleanup, such as closing a client
+            cancelled.append(params.tool_call_id)
+            raise
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_0")
+        await call_tool(service, "search_flights", {"to": "Rome"})
+        await wait_until(lambda: started)
+        start = asyncio.get_running_loop().time()
+        await service._dispatch_boson_server_event({"type": "response.function_call.cancel", "call_id": "call_1"})
+        held = asyncio.get_running_loop().time() - start
+        await wait_until(lambda: cancelled)
+
+    assert held < 0.2
+
+
+@pytest.mark.asyncio
+async def test_a_boson_cancel_for_a_call_that_is_not_running_does_nothing():
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_0")
+        before = len(service.sent)
+        for _ in range(2):
+            handled = await service._dispatch_boson_server_event(
+                {"type": "response.function_call.cancel", "call_id": "call_unknown"}
+            )
+        await asyncio.sleep(0.2)
 
     assert handled
-    assert service.sent == []
-    assert service.errors == []
+    assert service.sent[before:] == []
     assert "response.function_call.cancel" not in service._boson_warned_event_types
 
 

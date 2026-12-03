@@ -291,7 +291,9 @@ The same options work in `@tool_options` on a direct function. The service's
 - **`cancellable_by_llm=True`** (`pipecat-ai` 1.8 and later): the model can
   cancel a running call, for example when the user no longer needs it. The
   service then cancels that call's handler, which sees `asyncio.CancelledError`,
-  and sends nothing more for it. On `pipecat-ai` 1.4 to 1.7, pass
+  and sends nothing more for it. A call still waiting for its turn
+  (`run_in_parallel=False`) runs anyway, and its result is dropped. On
+  `pipecat-ai` 1.4 to 1.7, pass
   `enable_async_tool_cancellation=True` to the service to make every tool with
   `cancel_on_interruption=False` cancellable.
 

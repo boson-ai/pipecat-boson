@@ -175,6 +175,11 @@ logged as expected rather than surfaced as an error frame.
   (`_compat.cancel_function_call`) and sends nothing for it. The call is first
   forgotten and marked completed in Pipecat's records, or Pipecat answers it
   with `"CANCELLED"` (from its own cancel on 1.13+, from the context before).
+  The cancel runs in a task of its own, since Pipecat waits up to a second for
+  the handler to stop. `_handle_function_call_result` drops a later result for
+  a cancelled id: a call queued behind another (`run_in_parallel=False`) has no
+  task to cancel and still runs, and on 1.13+ Pipecat would send the result of
+  a forgotten call as a `system` message, which Boson rejects.
 
 ## Conventions
 
