@@ -282,6 +282,18 @@ async def test_send_image_takes_only_an_image_data_uri(image_url):
 
 
 @pytest.mark.asyncio
+async def test_send_image_rejects_an_image_over_20_mb_and_sends_nothing():
+    service = CapturingBosonRealtimeLLMService()
+    # About 25 MB decoded: its base64 would go over Boson's 32 MiB websocket message limit.
+    image = "data:image/png;base64," + "A" * (25_000_000 * 4 // 3)
+
+    with pytest.raises(ValueError, match="20 MB"):
+        await service.send_image(image)
+
+    assert service.sent == []
+
+
+@pytest.mark.asyncio
 async def test_an_image_the_model_cannot_take_is_an_error_frame_and_the_session_continues():
     service = CapturingBosonRealtimeLLMService()
     await service.send_image("data:image/png;base64,aGVsbG8=", item_id="img_1")

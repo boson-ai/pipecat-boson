@@ -131,8 +131,12 @@ logged as expected rather than surfaced as an error frame.
   loop only on those two, logs a warning for the `_BOSON_NONFATAL_*` errors, and
   pushes a non-fatal `ErrorFrame` for the rest.
 - An image goes in as a `user` message item with one `input_image` part whose
-  `image_url` is a data URI (`send_image`). It starts no response. A model without
-  image input answers with a recoverable `error` (`image_input_not_supported`).
+  `image_url` is a base64 data URI of at most 20 MB (`send_image`, checked by
+  `validate_image_data_uri` as Boson checks it). An image over about 24 MiB also
+  takes the message past Boson's 32 MiB websocket limit, and the server closes the
+  socket (1009), ending the session, instead of rejecting the image. It starts no
+  response. A model without image input answers with
+  a recoverable `error` (`image_input_not_supported`).
 - Boson accepts only `user` and `assistant` message items from a client and rejects
   `system` with a 400. Pipecat 1.13 sends a tool's progress updates as system items,
   so `_handle_function_call_result` drops them

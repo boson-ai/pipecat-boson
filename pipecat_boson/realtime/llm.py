@@ -68,6 +68,7 @@ from .config import (
     normalize_ws_url,
     resolve_output_modalities,
     split_whole_samples,
+    validate_image_data_uri,
 )
 
 
@@ -392,11 +393,10 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             The id of the conversation item.
 
         Raises:
-            ValueError: If ``image_url`` is not a data URI of an image.
+            ValueError: If ``image_url`` is not a base64 data URI of an image, or the image is over 20 MB.
         """
 
-        if not isinstance(image_url, str) or not image_url.startswith("data:image/"):
-            raise ValueError("image_url must be a data URI of an image, such as data:image/png;base64,...")
+        validate_image_data_uri(image_url)
         item_id = item_id or f"item_{uuid.uuid4().hex}"
         await self.send_client_event(
             {
