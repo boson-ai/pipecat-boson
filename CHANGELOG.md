@@ -20,6 +20,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 None of the three is sent unless it is set, so sessions that do not use them are unchanged.
 
+### Fixed
+
+- Stop sending video after a model that takes no image input rejects an image. A transport's camera or screen frames were rejected one a second, each with its own `ErrorFrame`, for the whole session. The first rejection still reaches the pipeline as a non-fatal `ErrorFrame`; the service then pauses video input for the rest of the session and logs one warning.
+
 ## [0.1.5] - 2026-11-25
 
 ### Changed

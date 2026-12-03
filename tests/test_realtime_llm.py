@@ -312,6 +312,64 @@ async def test_an_image_the_model_cannot_take_is_an_error_frame_and_the_session_
     assert "Image input is not supported" in service.errors[0]
 
 
+IMAGE_INPUT_NOT_SUPPORTED = make_error_event(
+    "invalid_request_error", "Image input is not supported by this session's model.", code="image_input_not_supported"
+)
+VIDEO_PAUSED_WARNING = "The session's model takes no image input: video input is paused for this session"
+
+
+@pytest.mark.asyncio
+async def test_a_model_without_image_input_pauses_video_input_after_the_first_rejection(monkeypatch):
+    # Otherwise every camera frame is rejected: one ErrorFrame a second for the whole call.
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = FakeWebSocket()
+    service._api_session_ready = True
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    frame = InputImageRawFrame(image=bytes(12), size=(2, 2), format="RGB")
+
+    await service.process_frame(frame, FrameDirection.DOWNSTREAM)
+    assert await service._dispatch_boson_server_event(IMAGE_INPUT_NOT_SUPPORTED) is True
+    # A frame sent before the first rejection arrived is rejected too.
+    assert await service._dispatch_boson_server_event(IMAGE_INPUT_NOT_SUPPORTED) is True
+    service._last_sent_time -= 1.0  # Pipecat's throttle clock: a second later
+    await service.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+    assert [payload["type"] for payload in service.sent] == ["conversation.item.create"]
+    assert len(service.errors) == 2
+    assert warnings == [VIDEO_PAUSED_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_image_does_not_warn_about_video_input_the_app_had_paused(monkeypatch):
+    service = CapturingBosonRealtimeLLMService()
+    service._api_session_ready = True
+    service.set_video_input_paused(True)
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+
+    assert await service._dispatch_boson_server_event(IMAGE_INPUT_NOT_SUPPORTED) is True
+
+    assert warnings == []
+    assert len(service.errors) == 1
+    assert service._video_input_paused is True
+
+
+@pytest.mark.asyncio
+async def test_an_image_rejected_before_the_session_is_configured_leaves_video_input_on(monkeypatch):
+    # Boson rejects an image that arrives before the first session.update with the same code, even on a
+    # model that takes images; the rejection comes before session.created.
+    service = CapturingBosonRealtimeLLMService()
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+
+    assert await service._dispatch_boson_server_event(IMAGE_INPUT_NOT_SUPPORTED) is True
+
+    assert warnings == []
+    assert len(service.errors) == 1
+    assert service._video_input_paused is False
+
+
 @pytest.mark.asyncio
 async def test_an_added_image_is_reported_by_its_item_id():
     service = CapturingBosonRealtimeLLMService()

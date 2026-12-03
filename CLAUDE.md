@@ -136,7 +136,11 @@ logged as expected rather than surfaced as an error frame.
   takes the message past Boson's 32 MiB websocket limit, and the server closes the
   socket (1009), ending the session, instead of rejecting the image. It starts no
   response. A model without image input answers with
-  a recoverable `error` (`image_input_not_supported`).
+  a recoverable `error` (`image_input_not_supported`). The model is fixed for the
+  session, so `_handle_error_event` then pauses video input
+  (`set_video_input_paused`) instead of letting every transport frame be rejected.
+  Only once the session is ready: Boson gives an image sent before the first
+  `session.update` the same code, whatever the model.
 - Boson accepts only `user` and `assistant` message items from a client and rejects
   `system` with a 400. Pipecat 1.13 sends a tool's progress updates as system items,
   so `_handle_function_call_result` drops them
