@@ -4090,3 +4090,47 @@ async def test_pipecat_reasoning_settings_update_reaches_boson():
     )
 
     assert service.sent[-1]["session"]["reasoning"] is None
+
+
+def transcription_update(service, **fields):
+    return service.Settings(
+        session_properties=events.SessionProperties(
+            audio=events.AudioConfiguration(
+                input=events.AudioInput(transcription=events.InputAudioTranscription(**fields))
+            )
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_without_a_model_keeps_the_model():
+    # Pipecat fills in its own default ASR model, which Boson rejects; a reconnect resends this payload.
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._update_settings(transcription_update(service, language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "language": "en",
+    }
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_without_a_model_leaves_the_server_default():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._update_settings(transcription_update(service, language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {"language": "en"}
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_that_names_a_model_switches_to_it():
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._update_settings(transcription_update(service, model="higgs-stt-3.2", language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.2",
+        "language": "en",
+    }

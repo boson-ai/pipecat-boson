@@ -151,6 +151,11 @@ logged as expected rather than surfaced as an error frame.
   Pipecat's models cannot carry `image` or the keyword list, so those change
   through the service's `set_*` methods, and a Pipecat transcription update keeps
   the keyword list.
+- A Pipecat transcription update always carries a model: `InputAudioTranscription`
+  defaults it to OpenAI's `gpt-realtime-whisper`, which Boson rejects (`Invalid
+  transcription.model ... not available on this endpoint`). The sync drops that
+  default (`_PIPECAT_DEFAULT_TRANSCRIPTION_MODEL`) and keeps the model in force, so
+  only a model the update names changes it.
 - Input audio: `session.update` always declares 24 kHz, and `_send_user_audio`
   converts any other rate to it before handing the frame to Pipecat. Pipecat 1.13
   converts input too, but skips a frame that is already 24 kHz, so it never runs twice.

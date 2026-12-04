@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- A Pipecat settings update of the transcription that names no model, such as one that only changes the language, no longer switches the transcription model to OpenAI's `gpt-realtime-whisper`. Pipecat fills that model in by default and Higgs Realtime rejects it, so that update and every later settings update failed. The service now keeps the transcription model in force unless the update names one.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
