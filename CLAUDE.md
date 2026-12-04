@@ -82,7 +82,8 @@ Pipecat's `apply_update` replaces that field wholesale. Then
 `_sync_boson_settings_from_pipecat` mirrors only the fields the update set into
 the `_boson_*` fields, and a fresh `session.update` is sent; an update that
 changes nothing sends nothing. A turn-detection change refused mid-session (see
-below) still sends one, carrying the current turn detection. `_current_model` /
+below) still sends one, carrying the current turn detection; a refused model change
+sends nothing. `_current_model` /
 `_current_instructions` / `_current_temperature` / `_current_tools` resolve "use
 the runtime override if given, else the constructed default."
 
@@ -121,6 +122,12 @@ logged as expected rather than surfaced as an error frame.
   except `create_response` / `interrupt_response` with a 400. While connected,
   `_sync_boson_settings_from_pipecat` ignores turn-detection changes with a warning
   (the two flags have no effect yet).
+- The model is fixed once the session starts too: Boson answers a later change with a
+  400 (`model cannot be changed after session start`) and keeps the session. Pipecat
+  stores a model from `model` or `session_properties.model`, and `_current_model` reads
+  that store on every send, so while connected `_update_settings` pins the session's
+  model in both fields of the delta (`_pin_model`) before Pipecat applies it, with a
+  warning.
 - A `turn_detection` payload without a `type` is server VAD on Boson.
 - `SimpleNamespace`-based attribute access (`_to_attr`) is used to read incoming
   JSON events uniformly.
