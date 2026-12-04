@@ -452,7 +452,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         return item_id
 
     async def _handle_function_call_result(self, frame: FunctionCallResultFrame) -> None:
-        """Send a tool's result as pipecat-ai 1.13 produces it, dropping progress updates Boson can't take."""
+        """Send a tool's result as pipecat-ai 1.13 produces it, dropping the ones Boson can't take."""
 
         if frame.tool_call_id in self._boson_cancelled_call_ids:
             logger.debug(f"Dropping the result of {frame.function_name}: the model cancelled the call")
@@ -464,6 +464,16 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             logger.warning(
                 f"Boson takes one result per tool call; dropping a progress update for {frame.function_name}"
             )
+            return
+        if frame.tool_call_id not in self._open_function_calls:
+            # reset_conversation() started a new session, which never saw the call; Pipecat would send the result as
+            # a system message, which Boson rejects.
+            logger.warning(
+                f"Dropping the result of {frame.function_name}: the Boson session that made the call has ended"
+            )
+            # Answered as far as Pipecat knows, or the next context sends it as an output for an unknown call.
+            self._completed_tool_calls.add(frame.tool_call_id)
+            frame.run_llm = False
             return
         await super()._handle_function_call_result(frame)
 

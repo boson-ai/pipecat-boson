@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- A tool result that arrives after `reset_conversation()` is now dropped with a warning. On `pipecat-ai` 1.13 and later, a tool still running when the conversation was reset finished into a new Higgs Realtime session that never saw its call, so its result went out as a `system` message, which Higgs Realtime rejects, and the service then asked for a reply to it.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
