@@ -7,6 +7,20 @@ number, so ``llm.py`` never branches on a version. No side effects beyond the im
 
 from __future__ import annotations
 
+
+__all__ = [
+    "HANDLE_CONTEXT_TAKES_DIRECTION",
+    "SENTENCE_TEXT",
+    "USER_AGGREGATOR_FORWARDS_APPENDS",
+    "FunctionSchema",
+    "ToolsSchema",
+    "assert_given",
+    "cancel_function_call",
+    "forget_answered_call",
+    "is_given",
+    "resolved",
+]
+
 import inspect
 from typing import Any
 
@@ -18,6 +32,13 @@ try:  # pipecat-ai 1.8 moved these from pipecat.services.settings.
     from pipecat.utils.types import assert_given, is_given
 except ImportError:
     from pipecat.services.settings import assert_given, is_given
+
+try:  # pipecat-ai 1.14 moved these to pipecat.adapters.llm.schemas; importing the old path warns there.
+    from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+    from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+except ImportError:
+    from pipecat.adapters.schemas.function_schema import FunctionSchema
+    from pipecat.adapters.schemas.tools_schema import ToolsSchema
 
 try:  # pipecat-ai 1.13 renamed AggregationType to TextType, and aggregated_by to text_type.
     from pipecat.frames.frames import TextType
@@ -41,16 +62,6 @@ _CANCEL_ONE_CALL_METHOD = (
     if hasattr(OpenAIRealtimeLLMService, "cancel_function_call")
     else "_cancel_function_calls_by_tool_call_id"
 )
-__all__ = [
-    "HANDLE_CONTEXT_TAKES_DIRECTION",
-    "SENTENCE_TEXT",
-    "USER_AGGREGATOR_FORWARDS_APPENDS",
-    "assert_given",
-    "cancel_function_call",
-    "forget_answered_call",
-    "is_given",
-    "resolved",
-]
 
 
 async def resolved(value: Any) -> Any:

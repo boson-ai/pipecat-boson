@@ -311,10 +311,11 @@ sent. A tool registered after the session starts sends its options at once.
 
 Higgs Realtime runs some tools on its own servers, such as `web_search`.
 Declare them next to your functions with `ToolsSchema`; there is no handler to
-write and nothing to send back:
+write and nothing to send back. Below `pipecat-ai` 1.14, import from
+`pipecat.adapters.schemas.tools_schema` instead:
 
 ```python
-from pipecat.adapters.schemas.tools_schema import AdapterType, ToolsSchema
+from pipecat.adapters.llm.schemas.tools_schema import AdapterType, ToolsSchema
 
 tools = ToolsSchema(
     standard_tools=[get_weather],
