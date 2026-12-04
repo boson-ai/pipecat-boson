@@ -742,7 +742,9 @@ async def test_text_input_transcription_is_forwarded():
 
 
 @pytest.mark.asyncio
-async def test_audio_transcription_completed_is_forwarded_once():
+async def test_audio_transcription_completed_is_forwarded_once(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
     service = CapturingBosonRealtimeLLMService()
 
     event = SimpleNamespace(item_id="audio_item_1", transcript="hello from voice")
@@ -752,6 +754,24 @@ async def test_audio_transcription_completed_is_forwarded_once():
     transcriptions = [frame for frame in service.pushed if isinstance(frame, TranscriptionFrame)]
     assert len(transcriptions) == 1
     assert transcriptions[0].text == "hello from voice"
+    assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_updated_transcript_for_a_forwarded_item_logs_a_warning(monkeypatch):
+    # Boson re-sends a turn's whole transcript when the turn spans speech segments; Pipecat can only append.
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = CapturingBosonRealtimeLLMService()
+
+    for transcript in ["I'd like to book", "I'd like to book a table for two"]:
+        await service.handle_evt_input_audio_transcription_completed(
+            SimpleNamespace(item_id="audio_item_1", transcript=transcript)
+        )
+
+    assert [frame.text for frame in service.pushed if isinstance(frame, TranscriptionFrame)] == ["I'd like to book"]
+    assert len(warnings) == 1
+    assert "audio_item_1" in warnings[0]
 
 
 @pytest.mark.asyncio
@@ -763,8 +783,8 @@ async def test_completed_transcription_dedup_cache_is_bounded():
             SimpleNamespace(item_id=f"audio_item_{index}", transcript=f"transcript {index}")
         )
 
-    assert len(service._boson_completed_transcription_item_ids) == realtime_llm._BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE
-    assert "audio_item_0" not in service._boson_completed_transcription_item_ids
+    assert len(service._boson_completed_transcripts) == realtime_llm._BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE
+    assert "audio_item_0" not in service._boson_completed_transcripts
 
 
 def test_every_server_event_handler_is_defined_by_the_service():

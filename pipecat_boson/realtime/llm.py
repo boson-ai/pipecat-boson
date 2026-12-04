@@ -324,7 +324,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_cancelled_response_client_event_ids: set[str] = set()
         self._boson_runtime_tools: Any = UNSET
         self._boson_pending_message_appends: list[LLMMessagesAppendFrame] = []
-        self._boson_completed_transcription_item_ids: set[str] = set()
+        self._boson_completed_transcripts: dict[str, str] = {}
         self._boson_completed_transcription_item_id_order: deque[str] = deque()
         # None until the first context is seen. Tracks messages already handled
         # via the append relay / direct append so a later context push does not
@@ -593,7 +593,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_active_response_ids.clear()
         self._boson_cancelled_response_ids.clear()
         self._boson_cancelled_response_client_event_ids.clear()
-        self._boson_completed_transcription_item_ids.clear()
+        self._boson_completed_transcripts.clear()
         self._boson_completed_transcription_item_id_order.clear()
         await self._close_active_response_frames()
         await self.stop_all_metrics()
@@ -1100,9 +1100,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         """Forward final user transcriptions while de-duplicating repeated server events."""
 
         item_id = getattr(evt, "item_id", None)
-        if item_id and not self._mark_transcription_item_completed(item_id):
-            return
         transcript = _normalize_message_text(getattr(evt, "transcript", None))
+        if item_id and not self._mark_transcription_item_completed(item_id, transcript):
+            return
         if transcript:
             self._boson_server_user_transcripts.append(transcript)
         await super().handle_evt_input_audio_transcription_completed(evt)
@@ -1129,15 +1129,22 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         else:
             logger.warning(f"Boson input audio transcription failed: {message}")
 
-    def _mark_transcription_item_completed(self, item_id: str) -> bool:
-        if item_id in self._boson_completed_transcription_item_ids:
+    def _mark_transcription_item_completed(self, item_id: str, transcript: str) -> bool:
+        if item_id in self._boson_completed_transcripts:
+            first = self._boson_completed_transcripts[item_id]
+            if transcript != first:
+                # Boson re-sends a turn's whole transcript when the turn spans speech segments; Pipecat can only append.
+                logger.warning(
+                    f"Boson updated the transcript of item {item_id} ({len(first)} -> {len(transcript)} characters); "
+                    "the conversation keeps the first one."
+                )
             return False
 
-        self._boson_completed_transcription_item_ids.add(item_id)
+        self._boson_completed_transcripts[item_id] = transcript
         self._boson_completed_transcription_item_id_order.append(item_id)
         while len(self._boson_completed_transcription_item_id_order) > _BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE:
             expired_item_id = self._boson_completed_transcription_item_id_order.popleft()
-            self._boson_completed_transcription_item_ids.discard(expired_item_id)
+            self._boson_completed_transcripts.pop(expired_item_id, None)
         return True
 
     async def _handle_error_event(self, evt) -> bool:

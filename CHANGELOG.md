@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Log a warning when Higgs Realtime sends an updated transcript for a user turn the service has already forwarded. The server does this when one turn spans several speech segments; the conversation keeps the first transcript, because Pipecat's context can only add one. The warning names the item and both lengths, not the text.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
