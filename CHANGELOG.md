@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- Changing the model during a session no longer makes every later settings update fail. Higgs Realtime fixes the model when the session starts and rejects a `session.update` that changes it, and the service went on sending the new model with every later update, so later changes to the instructions, voice or tools were rejected too. While connected, the service now keeps the session's model and logs a warning, whether the change came as `model` or `session_properties.model`. A model change before the service connects still applies.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
