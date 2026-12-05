@@ -935,6 +935,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         return False
 
     async def _send_conversation_messages(self, messages: list[dict[str, Any]]) -> None:
+        # Boson takes no system items, and the adapter would lift an appended system message out as instructions
+        # nothing applies; send it as a user message, as the adapter already does for a developer one.
+        messages = [
+            {**message, "role": "user"} if isinstance(message, dict) and message.get("role") == "system" else message
+            for message in messages
+        ]
         adapter = self.get_llm_adapter()
         llm_invocation_params = await resolved(adapter.get_llm_invocation_params(LLMContext(list(messages))))
         for item in llm_invocation_params["messages"]:

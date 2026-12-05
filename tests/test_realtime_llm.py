@@ -3824,6 +3824,52 @@ async def test_relay_pipeline_run_llm_true_creates_exactly_one_response(relay):
 
 @with_and_without_relay
 @pytest.mark.asyncio
+async def test_relay_pipeline_appended_system_message_reaches_boson_as_a_user_message(relay):
+    # Boson takes no system items. Pipecat sends a system message after the first as a user message, and a lone
+    # appended one used to be lifted out as instructions that nothing applied, so it never reached Boson.
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+
+    async with running_append_pipeline(service, context, relay) as task:
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(
+                messages=[{"role": "system", "content": "The caller is now verified."}], run_llm=True
+            )
+        )
+        await wait_until(lambda: "response.create" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+
+    after = service.sent[before:]
+    assert [event["type"] for event in after] == ["response.cancel", "conversation.item.create", "response.create"]
+    assert after[1]["item"]["role"] == "user"
+    assert after[1]["item"]["content"][0]["text"] == "The caller is now verified."
+    # The context keeps the message as the app sent it.
+    assert [m["role"] for m in context.get_messages() if m.get("content") == "The caller is now verified."] == [
+        "system"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_appended_assistant_message_is_not_sent_as_the_callers_words():
+    # Only a system message becomes a user message; an assistant line must not read as something the caller said.
+    service = CapturingBosonRealtimeLLMService()
+    service._api_session_ready = True
+    service._llm_needs_conversation_setup = False
+    service._context = LLMContext([])
+
+    await service._handle_messages_append(
+        LLMMessagesAppendFrame(messages=[{"role": "assistant", "content": "hello"}], run_llm=False)
+    )
+
+    item = service.sent[-1]["item"]
+    assert (item["role"], item["content"][0]["text"]) != ("user", "hello")
+
+
+@with_and_without_relay
+@pytest.mark.asyncio
 async def test_relay_pipeline_run_llm_false_syncs_without_response(relay):
     service = PipelineBosonService()
     context = LLMContext([{"role": "assistant", "content": "Hi there."}])

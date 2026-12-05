@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- An appended `system` message now reaches Higgs Realtime, as a `user` message. A lone appended system message was lifted out as session instructions that nothing applied, so the model never saw it, and with `run_llm=True` the reply in progress was cancelled for a new one that did not see it either. Higgs Realtime takes no `system` items, so the message goes in as Pipecat's adapters send any later system message, and as an appended `developer` message already did. To change the behavior prompt, send a settings update with `system_instruction`.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
