@@ -143,6 +143,13 @@ the relay passes every frame through unchanged, so one pipeline works on both.
 An append with `run_llm=True` cancels a reply in progress and is answered at
 once, on 1.17 and, with the relay, below it.
 
+Higgs Realtime takes no `system` messages in the conversation, so an appended
+`system` or `developer` message reaches it as a `user` message, as Pipecat's
+own adapters send any system message after the first. It is a note at that
+point in the conversation. To change the behavior prompt itself during a call,
+send a settings update with a new `system_instruction`, which replaces the
+session's instructions.
+
 Call `run_bot(transport, llm)` from your application's async entry point.
 
 Higgs Realtime responds after server VAD detects the end of a user turn. If the
@@ -482,6 +489,16 @@ application when the conversation is over.
 Keep `on_session_created` handlers fast. Session setup waits for this handler
 to return.
 
+### If the connection drops
+
+The service does not reconnect on its own, like Pipecat's OpenAI realtime
+service. When Higgs Realtime closes the connection after one of the session
+events above, or with a normal close, the service only logs it. Any other
+close, such as close code `1012` when the server restarts, also reaches the
+pipeline as a non-fatal `ErrorFrame`. Either way, nothing more reaches Higgs
+Realtime. To continue the call, call `await llm.reset_conversation()`, which
+opens a new session; otherwise, end the call.
+
 ## Supported Higgs Realtime options
 
 Connection options:
@@ -490,7 +507,7 @@ Connection options:
 | --- | --- | --- |
 | `url` | Required | Higgs Realtime WebSocket endpoint. |
 | `api_key` | Required for the hosted API | Boson API key sent as a Bearer token. |
-| `model` | `"higgs-realtime"` | Realtime model ID sent when the session is configured. |
+| `model` | `"higgs-realtime"` | Realtime model ID sent when the session is configured. Fixed once the session starts: a change while connected is ignored with a warning. |
 
 Optional session settings supported by Higgs Realtime:
 

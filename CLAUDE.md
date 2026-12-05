@@ -82,7 +82,8 @@ Pipecat's `apply_update` replaces that field wholesale. Then
 `_sync_boson_settings_from_pipecat` mirrors only the fields the update set into
 the `_boson_*` fields, and a fresh `session.update` is sent; an update that
 changes nothing sends nothing. A turn-detection change refused mid-session (see
-below) still sends one, carrying the current turn detection. `_current_model` /
+below) still sends one, carrying the current turn detection; a refused model change
+sends nothing. `_current_model` /
 `_current_instructions` / `_current_temperature` / `_current_tools` resolve "use
 the runtime override if given, else the constructed default."
 
@@ -109,7 +110,9 @@ four, and `_mark_active_response_cancelled` (behind `_cancel_active_response` an
 
 Terminal session events (`session.idle_timeout`, `session.max_duration_reached`)
 set `_boson_terminal_session_event_type` so a subsequent websocket close is
-logged as expected rather than surfaced as an error frame.
+logged as expected rather than surfaced as an error frame. The service never
+reconnects on its own, following Pipecat's OpenAI realtime service; an app
+recovers from a dropped connection with `reset_conversation()` (README).
 
 ### Boson-vs-OpenAI wire quirks handled here
 
@@ -121,6 +124,12 @@ logged as expected rather than surfaced as an error frame.
   except `create_response` / `interrupt_response` with a 400. While connected,
   `_sync_boson_settings_from_pipecat` ignores turn-detection changes with a warning
   (the two flags have no effect yet).
+- The model is fixed once the session starts too: Boson answers a later change with a
+  400 (`model cannot be changed after session start`) and keeps the session. Pipecat
+  stores a model from `model` or `session_properties.model`, and `_current_model` reads
+  that store on every send, so while connected `_update_settings` pins the session's
+  model in both fields of the delta (`_pin_model`) before Pipecat applies it, with a
+  warning.
 - A `turn_detection` payload without a `type` is server VAD on Boson.
 - `SimpleNamespace`-based attribute access (`_to_attr`) is used to read incoming
   JSON events uniformly.
@@ -151,6 +160,11 @@ logged as expected rather than surfaced as an error frame.
   Pipecat's models cannot carry `image` or the keyword list, so those change
   through the service's `set_*` methods, and a Pipecat transcription update keeps
   the keyword list.
+- A Pipecat transcription update always carries a model: `InputAudioTranscription`
+  defaults it to OpenAI's `gpt-realtime-whisper`, which Boson rejects (`Invalid
+  transcription.model ... not available on this endpoint`). The sync drops that
+  default (`_PIPECAT_DEFAULT_TRANSCRIPTION_MODEL`) and keeps the model in force, so
+  only a model the update names changes it.
 - Input audio: `session.update` always declares 24 kHz, and `_send_user_audio`
   converts any other rate to it before handing the frame to Pipecat. Pipecat 1.13
   converts input too, but skips a frame that is already 24 kHz, so it never runs twice.
