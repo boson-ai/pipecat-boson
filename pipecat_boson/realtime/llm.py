@@ -85,6 +85,9 @@ _BOSON_TERMINAL_SESSION_EVENT_TYPES = {
     "session.max_duration_reached",
 }
 
+# Pipecat's transcription model fills in this OpenAI model when an update names none.
+_PIPECAT_DEFAULT_TRANSCRIPTION_MODEL = events.InputAudioTranscription.model_fields["model"].default
+
 # Errors a healthy session produces: log a warning, no ErrorFrame.
 _BOSON_NONFATAL_ERROR_TYPES = {
     "conversation_item_not_found",
@@ -1472,9 +1475,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             if _field_was_set(audio_input, "transcription"):
                 transcription = _dump_model(audio_input.transcription)
                 if isinstance(transcription, dict):
-                    # Pipecat's model has no keyword list, so keep the one in force.
+                    # Pipecat fills in its own default model, which Boson rejects; it never means the app chose it.
+                    if transcription.get("model") == _PIPECAT_DEFAULT_TRANSCRIPTION_MODEL:
+                        transcription.pop("model", None)
+                    # Keep the model and keyword list in force unless the update names them.
                     transcription = {
-                        **_transcription_keywords(self._boson_input_audio_transcription),
+                        **_transcription_kept_fields(self._boson_input_audio_transcription),
                         **build_input_audio_transcription(input_audio_transcription=transcription),
                     }
                 self._boson_input_audio_transcription = transcription
@@ -1559,12 +1565,12 @@ def _reasoning_from_pipecat(value: Any, current: dict[str, Any] | None | object)
     return {"effort": effort}
 
 
-def _transcription_keywords(transcription: Any) -> dict[str, Any]:
-    """The keyword list of a transcription payload, under the name it was given."""
+def _transcription_kept_fields(transcription: Any) -> dict[str, Any]:
+    """The model and keyword list of a transcription payload, under the names they were given."""
 
     if not isinstance(transcription, dict):
         return {}
-    return {name: transcription[name] for name in ("keywords", "keyterms") if name in transcription}
+    return {name: transcription[name] for name in ("model", "keywords", "keyterms") if name in transcription}
 
 
 def _turn_detection_fields(value: Any) -> dict[str, Any]:
