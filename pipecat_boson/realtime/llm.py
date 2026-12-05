@@ -1083,6 +1083,14 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
     async def _handle_evt_should_end_call(self, evt) -> None:
         await self._call_event_handler("on_should_end_call", evt)
 
+    async def _handle_user_stopped_speaking(self, frame):
+        """In manual-turn mode, commit the caller's audio and ask for the reply."""
+
+        if self._is_turn_detection_disabled():
+            await self.send_client_event(events.InputAudioBufferCommitEvent())
+            # Pipecat sends a bare response.create; ours is tagged and tracked, so an interruption can cancel it.
+            await self._create_response()
+
     async def _handle_interruption(self):
         if self._is_turn_detection_disabled():
             await self.send_client_event(events.InputAudioBufferClearEvent())

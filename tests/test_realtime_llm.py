@@ -34,10 +34,12 @@ from pipecat.frames.frames import (
     LLMUpdateSettingsFrame,
     SpeechControlParamsFrame,
     TranscriptionFrame,
+    TTSAudioRawFrame,
     TTSStartedFrame,
     TTSStoppedFrame,
     TTSTextFrame,
     UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
@@ -2156,6 +2158,64 @@ async def test_manual_turn_mode_survives_an_unrelated_settings_update():
     # driving turns or the session stops responding altogether.
     assert sent_turn_detection(service) is None
     assert service._is_turn_detection_disabled() is True
+
+
+def _manual_turn_service():
+    service = CapturingBosonRealtimeLLMService(turn_detection=False)
+    service._api_session_ready = True
+    service._llm_needs_conversation_setup = False
+    service._context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+    return service
+
+
+@pytest.mark.asyncio
+async def test_manual_turn_reply_interrupted_before_it_starts_is_cancelled_and_dropped():
+    # Pipecat asked for the reply with a bare response.create that nothing tracked, so an interruption before
+    # response.created cancelled nothing, and the reply played over the caller's next turn.
+    service = _manual_turn_service()
+
+    await service._handle_user_stopped_speaking(UserStoppedSpeakingFrame())
+    metadata = (service.sent[-1].get("response") or {}).get("metadata")
+    await service._handle_interruption()
+    await service._dispatch_boson_server_event(
+        {"type": "response.created", "response": {"id": "resp_1", "metadata": metadata}}
+    )
+    await service._dispatch_boson_server_event(
+        {
+            "type": "response.output_audio.delta",
+            "response_id": "resp_1",
+            "item_id": "item_reply",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": base64.b64encode(b"\x01\x02" * 2400).decode(),
+        }
+    )
+
+    assert sent_types(service) == [
+        "input_audio_buffer.commit",
+        "response.create",
+        "input_audio_buffer.clear",
+        "response.cancel",
+    ]
+    assert not any(isinstance(frame, TTSAudioRawFrame) for frame in service.pushed)
+
+
+def test_manual_turn_override_still_replaces_pipecats_method():
+    # Pipecat calls this private method for UserStoppedSpeakingFrame; if it were renamed, the override would stop
+    # running without failing the tests above, which call it directly.
+    assert "_handle_user_stopped_speaking" in vars(realtime_llm.OpenAIRealtimeLLMService)
+    assert "_handle_user_stopped_speaking" in vars(BosonRealtimeLLMService)
+
+
+@pytest.mark.asyncio
+async def test_user_stopped_speaking_sends_nothing_with_server_vad():
+    # Boson's server VAD commits the turn and starts the reply itself.
+    service = CapturingBosonRealtimeLLMService()
+    service._api_session_ready = True
+
+    await service._handle_user_stopped_speaking(UserStoppedSpeakingFrame())
+
+    assert service.sent == []
 
 
 @pytest.mark.asyncio
