@@ -85,6 +85,9 @@ _BOSON_TERMINAL_SESSION_EVENT_TYPES = {
     "session.max_duration_reached",
 }
 
+# Pipecat's transcription model fills in this OpenAI model when an update names none.
+_PIPECAT_DEFAULT_TRANSCRIPTION_MODEL = events.InputAudioTranscription.model_fields["model"].default
+
 # Errors a healthy session produces: log a warning, no ErrorFrame.
 _BOSON_NONFATAL_ERROR_TYPES = {
     "conversation_item_not_found",
@@ -756,6 +759,11 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             # Pipecat's apply_update replaces session_properties wholesale; merge so unmentioned fields survive.
             delta = copy.copy(delta)
             delta.session_properties = _merge_model(assert_given(self._settings.session_properties), update)
+        if self._websocket is not None:
+            # Boson fixes the model when the session starts and rejects any update that changes it.
+            delta, refused = _pin_model(delta, self._current_model())
+            if refused:
+                logger.warning("Boson fixes the model when the session starts; ignoring this model update.")
         changed = await super(OpenAIRealtimeLLMService, self)._update_settings(delta)
         handled = {"model", "session_properties", "system_instruction", "temperature", "max_tokens"}
         if changed.keys() & handled:
@@ -945,6 +953,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         return False
 
     async def _send_conversation_messages(self, messages: list[dict[str, Any]]) -> None:
+        # Boson takes no system items, and the adapter would lift an appended system message out as instructions
+        # nothing applies; send it as a user message, as the adapter already does for a developer one.
+        messages = [
+            {**message, "role": "user"} if isinstance(message, dict) and message.get("role") == "system" else message
+            for message in messages
+        ]
         adapter = self.get_llm_adapter()
         llm_invocation_params = await resolved(adapter.get_llm_invocation_params(LLMContext(list(messages))))
         for item in llm_invocation_params["messages"]:
@@ -952,17 +966,26 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             self._messages_added_manually[evt.item.id] = True
             await self.send_client_event(evt)
 
-    async def _cancel_active_response(self) -> None:
-        await self._mark_active_response_cancelled(send_cancel=True)
-
-    async def _mark_active_response_cancelled(self, *, send_cancel: bool) -> None:
-        if not (
+    def _response_in_flight(self) -> bool:
+        return bool(
             self._boson_pending_response_client_event_ids
             or self._boson_active_response_ids
             or self._current_assistant_response
             or self._current_audio_response
             or self._boson_response_start_frame_active
-        ):
+        )
+
+    async def _cancel_active_response(self) -> None:
+        if not self._response_in_flight():
+            return
+        # Typed text barges in like speech: tell Boson how much was heard, and drop the reply's queued audio. The
+        # interruption goes first, so the frames that close the reply follow it rather than wait ahead of it.
+        await self._truncate_current_audio_response()
+        await self.broadcast_interruption()
+        await self._mark_active_response_cancelled(send_cancel=True)
+
+    async def _mark_active_response_cancelled(self, *, send_cancel: bool) -> None:
+        if not self._response_in_flight():
             return
         if send_cancel:
             await self.send_client_event(events.ResponseCancelEvent())
@@ -1477,9 +1500,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             if _field_was_set(audio_input, "transcription"):
                 transcription = _dump_model(audio_input.transcription)
                 if isinstance(transcription, dict):
-                    # Pipecat's model has no keyword list, so keep the one in force.
+                    # Pipecat fills in its own default model, which Boson rejects; it never means the app chose it.
+                    if transcription.get("model") == _PIPECAT_DEFAULT_TRANSCRIPTION_MODEL:
+                        transcription.pop("model", None)
+                    # Keep the model and keyword list in force unless the update names them.
                     transcription = {
-                        **_transcription_keywords(self._boson_input_audio_transcription),
+                        **_transcription_kept_fields(self._boson_input_audio_transcription),
                         **build_input_audio_transcription(input_audio_transcription=transcription),
                     }
                 self._boson_input_audio_transcription = transcription
@@ -1502,6 +1528,26 @@ def _merge_model(current: BaseModel, update: BaseModel) -> BaseModel:
             value = _merge_model(stored, value) if type(value) is type(stored) else value.model_copy(deep=True)
         changes[name] = value
     return current.model_copy(update=changes)
+
+
+def _pin_model(delta: Any, model: str) -> tuple[Any, bool]:
+    """``delta`` with both of its model fields set to ``model``, and whether it asked for another model.
+
+    Pipecat stores a model from either field and keeps the two in step.
+    """
+
+    properties = delta.session_properties
+    requested = [delta.model] if is_given(delta.model) else []
+    if is_given(properties):
+        requested.append(properties.model)
+    if all(value == model for value in requested):
+        return delta, False
+    delta = copy.copy(delta)
+    if is_given(delta.model):
+        delta.model = model
+    if is_given(properties):
+        delta.session_properties = properties.model_copy(update={"model": model})
+    return delta, True
 
 
 def _drop_unsupported_eagerness(turn_detection: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1544,12 +1590,12 @@ def _reasoning_from_pipecat(value: Any, current: dict[str, Any] | None | object)
     return {"effort": effort}
 
 
-def _transcription_keywords(transcription: Any) -> dict[str, Any]:
-    """The keyword list of a transcription payload, under the name it was given."""
+def _transcription_kept_fields(transcription: Any) -> dict[str, Any]:
+    """The model and keyword list of a transcription payload, under the names they were given."""
 
     if not isinstance(transcription, dict):
         return {}
-    return {name: transcription[name] for name in ("keywords", "keyterms") if name in transcription}
+    return {name: transcription[name] for name in ("model", "keywords", "keyterms") if name in transcription}
 
 
 def _turn_detection_fields(value: Any) -> dict[str, Any]:
