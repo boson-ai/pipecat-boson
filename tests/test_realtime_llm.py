@@ -41,13 +41,15 @@ from pipecat.frames.frames import (
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
-from pipecat.pipeline.task import PipelineTask
+from pipecat.pipeline.task import PipelineParams, PipelineTask
 from pipecat.processors.aggregators.llm_context import NOT_GIVEN as LLM_CONTEXT_NOT_GIVEN
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.realtime import events
 from pipecat.tests.utils import run_test
+from pipecat.transports.base_output import BaseOutputTransport
+from pipecat.transports.base_transport import TransportParams
 from pipecat.utils import deprecation as pipecat_deprecation
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.asyncio.server import serve as websocket_serve
@@ -3898,6 +3900,98 @@ async def test_relay_pipeline_append_before_context_creates_one_response(relay):
     ]
     assert _count_in_context(context, "hello before context") == 1
     assert not service._boson_warned_unrelayed_append
+
+
+class PacedAudioOutput(BaseOutputTransport):
+    """Plays audio in real time and records the reply audio it writes."""
+
+    def __init__(self):
+        super().__init__(TransportParams(audio_out_enabled=True, audio_out_sample_rate=24000))
+        self.writes: list[tuple[float, int]] = []
+        self.reply_ends: list[float] = []
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, TTSStoppedFrame | LLMFullResponseEndFrame):
+            self.reply_ends.append(asyncio.get_running_loop().time())
+        await super().process_frame(frame, direction)
+
+    async def start(self, frame):
+        await super().start(frame)
+        await self.set_transport_ready(frame)
+
+    async def write_audio_frame(self, frame):
+        # Count only reply audio: the transport also writes silence while it is idle.
+        if any(frame.audio):
+            self.writes.append((asyncio.get_running_loop().time(), len(frame.audio)))
+        await asyncio.sleep(len(frame.audio) / 48000)
+        return True
+
+
+@with_and_without_relay
+@pytest.mark.asyncio
+async def test_typed_text_stops_the_reply_audio_already_queued(relay):
+    # A spoken barge-in interrupts the pipeline, which drops the reply's queued audio. Typed text cancelled the reply on
+    # Boson only, so the caller still heard the rest of it.
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+    pair = LLMContextAggregatorPair(context)
+    output = PacedAudioOutput()
+    stages = [BosonMessagesAppendRelay()] if relay else []
+    task = PipelineTask(
+        Pipeline([*stages, pair.user(), service, output, pair.assistant()]),
+        params=PipelineParams(audio_out_sample_rate=24000),
+    )
+    runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+    try:
+        await wait_until(lambda: service._api_session_ready)
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        create = [message for message in service.sent if message["type"] == "response.create"][-1]
+        await service._dispatch_boson_server_event(
+            {
+                "type": "response.created",
+                "response": {"id": "resp_1", "metadata": {"client_event_id": create["event_id"]}},
+            }
+        )
+        for _ in range(10):  # 1 s of reply audio, which Boson streams faster than it plays
+            await service._dispatch_boson_server_event(
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "resp_1",
+                    "item_id": "item_reply",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": base64.b64encode(b"\x01\x02" * 2400).decode(),
+                }
+            )
+        await asyncio.sleep(0.3)
+        typed_at = asyncio.get_running_loop().time()
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(messages=[{"role": "user", "content": "Actually, cancel that."}], run_llm=True)
+        )
+        await asyncio.sleep(0.8)
+    finally:
+        await task.queue_frame(EndFrame())
+        await asyncio.wait_for(runner, 10)
+
+    heard_before = sum(size for written_at, size in output.writes if written_at < typed_at) / 48000
+    heard_after = sum(size for written_at, size in output.writes if written_at >= typed_at) / 48000
+    assert heard_before > 0.2  # the reply was playing
+    assert heard_after < 0.1  # at most the chunk being written when the text arrived
+    assert sent_types(service)[before : before + 2] == ["conversation.item.truncate", "response.cancel"]
+    # The interruption came first, so it did not drain the frames that close the reply.
+    assert len([ended_at for ended_at in output.reply_ends if ended_at >= typed_at]) == 2
+
+
+@pytest.mark.asyncio
+async def test_typed_text_with_no_reply_in_flight_interrupts_nothing():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._cancel_active_response()
+
+    assert service.pushed == []
+    assert service.sent == []
 
 
 @with_and_without_relay
