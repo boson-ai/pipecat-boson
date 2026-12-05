@@ -4339,6 +4339,47 @@ async def test_pipecat_reasoning_settings_update_reaches_boson():
     assert service.sent[-1]["session"]["reasoning"] is None
 
 
+class ResettablePipelineBosonService(PipelineBosonService):
+    """Disconnects the way Pipecat does, so reset_conversation() forgets the open tool calls."""
+
+    async def _disconnect(self):
+        await super(PipelineBosonService, self)._disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not HANDLE_CONTEXT_TAKES_DIRECTION,
+    reason="before pipecat-ai 1.13 a late result is answered from the context, not sent as a message",
+)
+async def test_a_tool_result_after_reset_conversation_is_dropped(monkeypatch):
+    # The new session never saw the call; pipecat-ai 1.13+ sent the result as a system message, which Boson rejects.
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = ResettablePipelineBosonService()
+    finish = asyncio.Event()
+
+    async def search(params):
+        await finish.wait()
+        await params.result_callback({"flights": 3})
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async with running_pipeline(service, context) as task:
+        await finish_last_response(service, "resp_0")
+        await call_tool(service, "search_flights", {"to": "Rome"}, call_id="call_1")
+        await service.reset_conversation()
+        before = len(service.sent)
+        finish.set()
+        await asyncio.sleep(0.5)
+        # Nor may the next context send it, as an output for a call the new session never saw.
+        await task.queue_frame(LLMContextFrame(context))
+        await asyncio.sleep(0.3)
+
+    assert [m["type"] for m in service.sent[before:]] == []
+    assert len([w for w in warnings if "search_flights" in w]) == 1
+
+
 def transcription_update(service, **fields):
     return service.Settings(
         session_properties=events.SessionProperties(
