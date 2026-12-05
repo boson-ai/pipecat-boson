@@ -110,7 +110,9 @@ four, and `_mark_active_response_cancelled` (behind `_cancel_active_response` an
 
 Terminal session events (`session.idle_timeout`, `session.max_duration_reached`)
 set `_boson_terminal_session_event_type` so a subsequent websocket close is
-logged as expected rather than surfaced as an error frame.
+logged as expected rather than surfaced as an error frame. The service never
+reconnects on its own, following Pipecat's OpenAI realtime service; an app
+recovers from a dropped connection with `reset_conversation()` (README).
 
 ### Boson-vs-OpenAI wire quirks handled here
 
