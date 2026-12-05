@@ -749,6 +749,11 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             # Pipecat's apply_update replaces session_properties wholesale; merge so unmentioned fields survive.
             delta = copy.copy(delta)
             delta.session_properties = _merge_model(assert_given(self._settings.session_properties), update)
+        if self._websocket is not None:
+            # Boson fixes the model when the session starts and rejects any update that changes it.
+            delta, refused = _pin_model(delta, self._current_model())
+            if refused:
+                logger.warning("Boson fixes the model when the session starts; ignoring this model update.")
         changed = await super(OpenAIRealtimeLLMService, self)._update_settings(delta)
         handled = {"model", "session_properties", "system_instruction", "temperature", "max_tokens"}
         if changed.keys() & handled:
@@ -1498,6 +1503,26 @@ def _merge_model(current: BaseModel, update: BaseModel) -> BaseModel:
             value = _merge_model(stored, value) if type(value) is type(stored) else value.model_copy(deep=True)
         changes[name] = value
     return current.model_copy(update=changes)
+
+
+def _pin_model(delta: Any, model: str) -> tuple[Any, bool]:
+    """``delta`` with both of its model fields set to ``model``, and whether it asked for another model.
+
+    Pipecat stores a model from either field and keeps the two in step.
+    """
+
+    properties = delta.session_properties
+    requested = [delta.model] if is_given(delta.model) else []
+    if is_given(properties):
+        requested.append(properties.model)
+    if all(value == model for value in requested):
+        return delta, False
+    delta = copy.copy(delta)
+    if is_given(delta.model):
+        delta.model = model
+    if is_given(properties):
+        delta.session_properties = properties.model_copy(update={"model": model})
+    return delta, True
 
 
 def _drop_unsupported_eagerness(turn_detection: dict[str, Any] | None) -> dict[str, Any] | None:
