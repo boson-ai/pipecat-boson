@@ -476,6 +476,9 @@ Call `register_session_handlers(llm)` before starting `WorkerRunner`. The
 integration reports terminal session events but does not close the Pipecat
 transport automatically.
 
+Higgs Realtime does not signal the end of a call, so end it from your
+application when the conversation is over.
+
 Keep `on_session_created` handlers fast. Session setup waits for this handler
 to return.
 

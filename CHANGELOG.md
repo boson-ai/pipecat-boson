@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** the `on_should_end_call` event. The Higgs Realtime server no longer sends `should_end_call` and no longer looks for the `<Finish>` marker that triggered it, so the event could never fire, and an application that ended the call from it kept the call open. To migrate, remove `<Finish>` from your prompts, since the model would now say it, and end the call from your application. Registering a handler for the event now logs Pipecat's `event handler on_should_end_call not registered` warning.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed

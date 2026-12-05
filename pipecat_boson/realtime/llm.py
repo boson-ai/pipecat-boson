@@ -132,7 +132,6 @@ _BOSON_SERVER_EVENT_HANDLERS = {
     "response.function_call.cancel": "_handle_evt_function_call_cancel",
     "response.created": "_handle_evt_response_created",
     "response.done": "_handle_evt_response_done",
-    "should_end_call": "_handle_evt_should_end_call",
 }
 
 _BOSON_IGNORED_SERVER_EVENT_TYPES = {
@@ -295,7 +294,6 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self.api_key = api_key
         self.base_url = normalize_ws_url(url, query_params)
 
-        self._register_event_handler("on_should_end_call")
         self._register_event_handler("on_session_created", sync=True)
         self._register_event_handler("on_session_terminated")
 
@@ -1046,9 +1044,6 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         if getattr(item, "role", None) == "assistant":
             self._current_assistant_response = item
             await self._push_response_start_frame_if_needed()
-
-    async def _handle_evt_should_end_call(self, evt) -> None:
-        await self._call_event_handler("on_should_end_call", evt)
 
     async def _handle_interruption(self):
         if self._is_turn_detection_disabled():
