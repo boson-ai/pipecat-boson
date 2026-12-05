@@ -31,6 +31,7 @@ from pipecat.frames.frames import (
     LLMMessagesAppendFrame,
     LLMSetToolsFrame,
     LLMTextFrame,
+    LLMUpdateSettingsFrame,
     SpeechControlParamsFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
@@ -42,13 +43,15 @@ from pipecat.frames.frames import (
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
-from pipecat.pipeline.task import PipelineTask
+from pipecat.pipeline.task import PipelineParams, PipelineTask
 from pipecat.processors.aggregators.llm_context import NOT_GIVEN as LLM_CONTEXT_NOT_GIVEN
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.realtime import events
 from pipecat.tests.utils import run_test
+from pipecat.transports.base_output import BaseOutputTransport
+from pipecat.transports.base_transport import TransportParams
 from pipecat.utils import deprecation as pipecat_deprecation
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.asyncio.server import serve as websocket_serve
@@ -2442,6 +2445,112 @@ async def test_ignored_turn_detection_update_leaves_the_callers_delta_unchanged(
     assert delta.session_properties.audio.input.turn_detection.threshold == 0.7
 
 
+# Pipecat stores a model from either field, and keeps the two in step.
+MODEL_UPDATES = {
+    "model": lambda service: service.Settings(model="model-2"),
+    "session_properties.model": lambda service: service.Settings(
+        session_properties=events.SessionProperties(model="model-2")
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_delta", MODEL_UPDATES.values(), ids=MODEL_UPDATES.keys())
+async def test_model_is_fixed_once_the_session_has_started(monkeypatch, make_delta):
+    # Boson rejects a whole session.update that changes the model, so no later update may carry it.
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service._update_settings(make_delta(service))
+    await service._update_settings(service.Settings(system_instruction="Be brief."))
+
+    assert [event["session"]["model"] for event in service.sent] == ["model-1"]
+    assert service.sent[-1]["session"]["instructions"] == "Be brief."
+    assert len(warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_change_in_a_settings_frame_is_ignored_mid_session():
+    # The way an app changes settings in a running pipeline.
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service.process_frame(
+        LLMUpdateSettingsFrame(delta=service.Settings(model="model-2")), FrameDirection.DOWNSTREAM
+    )
+    await service.process_frame(
+        LLMUpdateSettingsFrame(delta=service.Settings(system_instruction="Be brief.")), FrameDirection.DOWNSTREAM
+    )
+
+    assert [event["session"]["model"] for event in service.sent if event["type"] == "session.update"] == ["model-1"]
+
+
+@pytest.mark.asyncio
+async def test_update_with_a_new_model_still_applies_its_other_settings_mid_session():
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service._update_settings(service.Settings(model="model-2", system_instruction="Be brief."))
+
+    session = service.sent[-1]["session"]
+    assert (session["model"], session["instructions"]) == ("model-1", "Be brief.")
+
+
+@pytest.mark.asyncio
+async def test_model_update_that_changes_nothing_is_quiet_mid_session(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service._update_settings(service.Settings(model="model-1"))
+
+    assert service.sent == []
+    assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_model_can_change_again_after_a_disconnect():
+    # Each connection starts a new Boson session, which takes any model.
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+    await service._update_settings(service.Settings(model="model-2"))
+    await service._mark_websocket_disconnected()
+
+    await service._update_settings(service.Settings(model="model-2"))
+    await service._send_session_update()
+
+    assert service.sent[-1]["session"]["model"] == "model-2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_delta", MODEL_UPDATES.values(), ids=MODEL_UPDATES.keys())
+async def test_ignored_model_update_leaves_the_callers_delta_unchanged(make_delta):
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+    delta = make_delta(service)
+    asked = (delta.model, getattr(delta.session_properties, "model", None))
+
+    await service._update_settings(delta)
+
+    assert (delta.model, getattr(delta.session_properties, "model", None)) == asked
+
+
+def test_pin_model_returns_a_new_delta():
+    # The service passes it a merged copy of session_properties, but the function must not rely on that.
+    delta = BosonRealtimeLLMService.Settings(
+        model="model-2", session_properties=events.SessionProperties(model="model-2")
+    )
+
+    pinned, refused = realtime_llm._pin_model(delta, "model-1")
+
+    assert refused
+    assert (pinned.model, pinned.session_properties.model) == ("model-1", "model-1")
+    assert (delta.model, delta.session_properties.model) == ("model-2", "model-2")
+
+
 async def other_tool(params, query: str = "") -> None:
     """Search for something.
 
@@ -3853,6 +3962,98 @@ async def test_relay_pipeline_append_before_context_creates_one_response(relay):
     assert not service._boson_warned_unrelayed_append
 
 
+class PacedAudioOutput(BaseOutputTransport):
+    """Plays audio in real time and records the reply audio it writes."""
+
+    def __init__(self):
+        super().__init__(TransportParams(audio_out_enabled=True, audio_out_sample_rate=24000))
+        self.writes: list[tuple[float, int]] = []
+        self.reply_ends: list[float] = []
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, TTSStoppedFrame | LLMFullResponseEndFrame):
+            self.reply_ends.append(asyncio.get_running_loop().time())
+        await super().process_frame(frame, direction)
+
+    async def start(self, frame):
+        await super().start(frame)
+        await self.set_transport_ready(frame)
+
+    async def write_audio_frame(self, frame):
+        # Count only reply audio: the transport also writes silence while it is idle.
+        if any(frame.audio):
+            self.writes.append((asyncio.get_running_loop().time(), len(frame.audio)))
+        await asyncio.sleep(len(frame.audio) / 48000)
+        return True
+
+
+@with_and_without_relay
+@pytest.mark.asyncio
+async def test_typed_text_stops_the_reply_audio_already_queued(relay):
+    # A spoken barge-in interrupts the pipeline, which drops the reply's queued audio. Typed text cancelled the reply on
+    # Boson only, so the caller still heard the rest of it.
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+    pair = LLMContextAggregatorPair(context)
+    output = PacedAudioOutput()
+    stages = [BosonMessagesAppendRelay()] if relay else []
+    task = PipelineTask(
+        Pipeline([*stages, pair.user(), service, output, pair.assistant()]),
+        params=PipelineParams(audio_out_sample_rate=24000),
+    )
+    runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+    try:
+        await wait_until(lambda: service._api_session_ready)
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        create = [message for message in service.sent if message["type"] == "response.create"][-1]
+        await service._dispatch_boson_server_event(
+            {
+                "type": "response.created",
+                "response": {"id": "resp_1", "metadata": {"client_event_id": create["event_id"]}},
+            }
+        )
+        for _ in range(10):  # 1 s of reply audio, which Boson streams faster than it plays
+            await service._dispatch_boson_server_event(
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "resp_1",
+                    "item_id": "item_reply",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": base64.b64encode(b"\x01\x02" * 2400).decode(),
+                }
+            )
+        await asyncio.sleep(0.3)
+        typed_at = asyncio.get_running_loop().time()
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(messages=[{"role": "user", "content": "Actually, cancel that."}], run_llm=True)
+        )
+        await asyncio.sleep(0.8)
+    finally:
+        await task.queue_frame(EndFrame())
+        await asyncio.wait_for(runner, 10)
+
+    heard_before = sum(size for written_at, size in output.writes if written_at < typed_at) / 48000
+    heard_after = sum(size for written_at, size in output.writes if written_at >= typed_at) / 48000
+    assert heard_before > 0.2  # the reply was playing
+    assert heard_after < 0.1  # at most the chunk being written when the text arrived
+    assert sent_types(service)[before : before + 2] == ["conversation.item.truncate", "response.cancel"]
+    # The interruption came first, so it did not drain the frames that close the reply.
+    assert len([ended_at for ended_at in output.reply_ends if ended_at >= typed_at]) == 2
+
+
+@pytest.mark.asyncio
+async def test_typed_text_with_no_reply_in_flight_interrupts_nothing():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._cancel_active_response()
+
+    assert service.pushed == []
+    assert service.sent == []
+
+
 @with_and_without_relay
 @pytest.mark.asyncio
 async def test_relay_pipeline_run_llm_true_creates_exactly_one_response(relay):
@@ -3880,6 +4081,52 @@ async def test_relay_pipeline_run_llm_true_creates_exactly_one_response(relay):
     assert after[1]["item"]["content"][0]["text"] == "What is the capital of Italy?"
     assert _count_in_context(context, "What is the capital of Italy?") == 1
     assert not service._boson_warned_unrelayed_append
+
+
+@with_and_without_relay
+@pytest.mark.asyncio
+async def test_relay_pipeline_appended_system_message_reaches_boson_as_a_user_message(relay):
+    # Boson takes no system items. Pipecat sends a system message after the first as a user message, and a lone
+    # appended one used to be lifted out as instructions that nothing applied, so it never reached Boson.
+    service = PipelineBosonService()
+    context = LLMContext([{"role": "assistant", "content": "Hi there."}])
+
+    async with running_append_pipeline(service, context, relay) as task:
+        await task.queue_frame(LLMContextFrame(context))
+        await wait_until(lambda: "response.create" in sent_types(service))
+        before = len(service.sent)
+        await task.queue_frame(
+            LLMMessagesAppendFrame(
+                messages=[{"role": "system", "content": "The caller is now verified."}], run_llm=True
+            )
+        )
+        await wait_until(lambda: "response.create" in sent_types(service)[before:])
+        await asyncio.sleep(0.2)
+
+    after = service.sent[before:]
+    assert [event["type"] for event in after] == ["response.cancel", "conversation.item.create", "response.create"]
+    assert after[1]["item"]["role"] == "user"
+    assert after[1]["item"]["content"][0]["text"] == "The caller is now verified."
+    # The context keeps the message as the app sent it.
+    assert [m["role"] for m in context.get_messages() if m.get("content") == "The caller is now verified."] == [
+        "system"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_appended_assistant_message_is_not_sent_as_the_callers_words():
+    # Only a system message becomes a user message; an assistant line must not read as something the caller said.
+    service = CapturingBosonRealtimeLLMService()
+    service._api_session_ready = True
+    service._llm_needs_conversation_setup = False
+    service._context = LLMContext([])
+
+    await service._handle_messages_append(
+        LLMMessagesAppendFrame(messages=[{"role": "assistant", "content": "hello"}], run_llm=False)
+    )
+
+    item = service.sent[-1]["item"]
+    assert (item["role"], item["content"][0]["text"]) != ("user", "hello")
 
 
 @with_and_without_relay
@@ -4150,3 +4397,88 @@ async def test_pipecat_reasoning_settings_update_reaches_boson():
     )
 
     assert service.sent[-1]["session"]["reasoning"] is None
+
+
+class ResettablePipelineBosonService(PipelineBosonService):
+    """Disconnects the way Pipecat does, so reset_conversation() forgets the open tool calls."""
+
+    async def _disconnect(self):
+        await super(PipelineBosonService, self)._disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not HANDLE_CONTEXT_TAKES_DIRECTION,
+    reason="before pipecat-ai 1.13 a late result is answered from the context, not sent as a message",
+)
+async def test_a_tool_result_after_reset_conversation_is_dropped(monkeypatch):
+    # The new session never saw the call; pipecat-ai 1.13+ sent the result as a system message, which Boson rejects.
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = ResettablePipelineBosonService()
+    finish = asyncio.Event()
+
+    async def search(params):
+        await finish.wait()
+        await params.result_callback({"flights": 3})
+
+    service.register_function("search_flights", search, cancel_on_interruption=False)
+    context = LLMContext([{"role": "user", "content": "Find me a flight."}])
+
+    async with running_pipeline(service, context) as task:
+        await finish_last_response(service, "resp_0")
+        await call_tool(service, "search_flights", {"to": "Rome"}, call_id="call_1")
+        await service.reset_conversation()
+        before = len(service.sent)
+        finish.set()
+        await asyncio.sleep(0.5)
+        # Nor may the next context send it, as an output for a call the new session never saw.
+        await task.queue_frame(LLMContextFrame(context))
+        await asyncio.sleep(0.3)
+
+    assert [m["type"] for m in service.sent[before:]] == []
+    assert len([w for w in warnings if "search_flights" in w]) == 1
+
+
+def transcription_update(service, **fields):
+    return service.Settings(
+        session_properties=events.SessionProperties(
+            audio=events.AudioConfiguration(
+                input=events.AudioInput(transcription=events.InputAudioTranscription(**fields))
+            )
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_without_a_model_keeps_the_model():
+    # Pipecat fills in its own default ASR model, which Boson rejects; a reconnect resends this payload.
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._update_settings(transcription_update(service, language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "language": "en",
+    }
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_without_a_model_leaves_the_server_default():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._update_settings(transcription_update(service, language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {"language": "en"}
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_that_names_a_model_switches_to_it():
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._update_settings(transcription_update(service, model="higgs-stt-3.2", language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.2",
+        "language": "en",
+    }
