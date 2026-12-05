@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- With server VAD off (`turn_detection=False`), a reply the caller interrupts before it starts is now cancelled. The reply at the end of each turn was requested without being tracked, so an interruption before Higgs Realtime confirmed it cancelled nothing, and the reply then played over the caller's next turn.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
