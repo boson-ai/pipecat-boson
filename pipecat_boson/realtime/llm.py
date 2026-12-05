@@ -942,17 +942,26 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             self._messages_added_manually[evt.item.id] = True
             await self.send_client_event(evt)
 
-    async def _cancel_active_response(self) -> None:
-        await self._mark_active_response_cancelled(send_cancel=True)
-
-    async def _mark_active_response_cancelled(self, *, send_cancel: bool) -> None:
-        if not (
+    def _response_in_flight(self) -> bool:
+        return bool(
             self._boson_pending_response_client_event_ids
             or self._boson_active_response_ids
             or self._current_assistant_response
             or self._current_audio_response
             or self._boson_response_start_frame_active
-        ):
+        )
+
+    async def _cancel_active_response(self) -> None:
+        if not self._response_in_flight():
+            return
+        # Typed text barges in like speech: tell Boson how much was heard, and drop the reply's queued audio. The
+        # interruption goes first, so the frames that close the reply follow it rather than wait ahead of it.
+        await self._truncate_current_audio_response()
+        await self.broadcast_interruption()
+        await self._mark_active_response_cancelled(send_cancel=True)
+
+    async def _mark_active_response_cancelled(self, *, send_cancel: bool) -> None:
+        if not self._response_in_flight():
             return
         if send_cancel:
             await self.send_client_event(events.ResponseCancelEvent())

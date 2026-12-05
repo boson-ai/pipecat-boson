@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- Typed text that interrupts a spoken reply now stops it. The reply was cancelled on Higgs Realtime, but its audio already queued in the output kept playing, and the server was not told how much of it was heard. Typed text with `run_llm=True` now interrupts the pipeline and truncates the reply, as a spoken barge-in does.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed
