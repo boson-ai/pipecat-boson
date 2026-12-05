@@ -1894,22 +1894,12 @@ async def test_terminal_session_event_notifies_application_handler(terminal_even
     assert calls[0][1][0] == terminal_event_type
 
 
-@pytest.mark.asyncio
-async def test_should_end_call_event_notifies_application_handler():
+def test_should_end_call_is_gone():
+    # Boson's server no longer sends should_end_call (voice-chat#904), so a handler for it could never run.
     service = CapturingBosonRealtimeLLMService()
-    calls = []
 
-    async def capture(event_name, *args):
-        calls.append((event_name, args))
-
-    service._call_event_handler = capture
-
-    should_continue = await service._dispatch_boson_server_event({"type": "should_end_call", "response_id": "resp_1"})
-
-    assert should_continue is True
-    assert calls[0][0] == "on_should_end_call"
-    assert calls[0][1][0].response_id == "resp_1"
-    assert service._boson_terminal_session_event_type is None
+    assert "on_should_end_call" not in service._event_handlers
+    assert "should_end_call" not in realtime_llm._BOSON_SERVER_EVENT_HANDLERS
 
 
 @pytest.mark.asyncio
