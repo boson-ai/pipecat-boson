@@ -31,6 +31,7 @@ from pipecat.frames.frames import (
     LLMMessagesAppendFrame,
     LLMSetToolsFrame,
     LLMTextFrame,
+    LLMUpdateSettingsFrame,
     SpeechControlParamsFrame,
     TranscriptionFrame,
     TTSStartedFrame,
@@ -2384,6 +2385,112 @@ async def test_ignored_turn_detection_update_leaves_the_callers_delta_unchanged(
     assert delta.session_properties.audio.input.turn_detection.threshold == 0.7
 
 
+# Pipecat stores a model from either field, and keeps the two in step.
+MODEL_UPDATES = {
+    "model": lambda service: service.Settings(model="model-2"),
+    "session_properties.model": lambda service: service.Settings(
+        session_properties=events.SessionProperties(model="model-2")
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_delta", MODEL_UPDATES.values(), ids=MODEL_UPDATES.keys())
+async def test_model_is_fixed_once_the_session_has_started(monkeypatch, make_delta):
+    # Boson rejects a whole session.update that changes the model, so no later update may carry it.
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service._update_settings(make_delta(service))
+    await service._update_settings(service.Settings(system_instruction="Be brief."))
+
+    assert [event["session"]["model"] for event in service.sent] == ["model-1"]
+    assert service.sent[-1]["session"]["instructions"] == "Be brief."
+    assert len(warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_change_in_a_settings_frame_is_ignored_mid_session():
+    # The way an app changes settings in a running pipeline.
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service.process_frame(
+        LLMUpdateSettingsFrame(delta=service.Settings(model="model-2")), FrameDirection.DOWNSTREAM
+    )
+    await service.process_frame(
+        LLMUpdateSettingsFrame(delta=service.Settings(system_instruction="Be brief.")), FrameDirection.DOWNSTREAM
+    )
+
+    assert [event["session"]["model"] for event in service.sent if event["type"] == "session.update"] == ["model-1"]
+
+
+@pytest.mark.asyncio
+async def test_update_with_a_new_model_still_applies_its_other_settings_mid_session():
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service._update_settings(service.Settings(model="model-2", system_instruction="Be brief."))
+
+    session = service.sent[-1]["session"]
+    assert (session["model"], session["instructions"]) == ("model-1", "Be brief.")
+
+
+@pytest.mark.asyncio
+async def test_model_update_that_changes_nothing_is_quiet_mid_session(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(realtime_llm.logger, "warning", warnings.append)
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+
+    await service._update_settings(service.Settings(model="model-1"))
+
+    assert service.sent == []
+    assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_model_can_change_again_after_a_disconnect():
+    # Each connection starts a new Boson session, which takes any model.
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+    await service._update_settings(service.Settings(model="model-2"))
+    await service._mark_websocket_disconnected()
+
+    await service._update_settings(service.Settings(model="model-2"))
+    await service._send_session_update()
+
+    assert service.sent[-1]["session"]["model"] == "model-2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_delta", MODEL_UPDATES.values(), ids=MODEL_UPDATES.keys())
+async def test_ignored_model_update_leaves_the_callers_delta_unchanged(make_delta):
+    service = CapturingBosonRealtimeLLMService()
+    service._websocket = object()
+    delta = make_delta(service)
+    asked = (delta.model, getattr(delta.session_properties, "model", None))
+
+    await service._update_settings(delta)
+
+    assert (delta.model, getattr(delta.session_properties, "model", None)) == asked
+
+
+def test_pin_model_returns_a_new_delta():
+    # The service passes it a merged copy of session_properties, but the function must not rely on that.
+    delta = BosonRealtimeLLMService.Settings(
+        model="model-2", session_properties=events.SessionProperties(model="model-2")
+    )
+
+    pinned, refused = realtime_llm._pin_model(delta, "model-1")
+
+    assert refused
+    assert (pinned.model, pinned.session_properties.model) == ("model-1", "model-1")
+    assert (delta.model, delta.session_properties.model) == ("model-2", "model-2")
+
+
 async def other_tool(params, query: str = "") -> None:
     """Search for something.
 
@@ -4184,3 +4291,47 @@ async def test_pipecat_reasoning_settings_update_reaches_boson():
     )
 
     assert service.sent[-1]["session"]["reasoning"] is None
+
+
+def transcription_update(service, **fields):
+    return service.Settings(
+        session_properties=events.SessionProperties(
+            audio=events.AudioConfiguration(
+                input=events.AudioInput(transcription=events.InputAudioTranscription(**fields))
+            )
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_without_a_model_keeps_the_model():
+    # Pipecat fills in its own default ASR model, which Boson rejects; a reconnect resends this payload.
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._update_settings(transcription_update(service, language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "language": "en",
+    }
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_without_a_model_leaves_the_server_default():
+    service = CapturingBosonRealtimeLLMService()
+
+    await service._update_settings(transcription_update(service, language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {"language": "en"}
+
+
+@pytest.mark.asyncio
+async def test_transcription_settings_update_that_names_a_model_switches_to_it():
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription_model="higgs-stt-3.1")
+
+    await service._update_settings(transcription_update(service, model="higgs-stt-3.2", language="en"))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.2",
+        "language": "en",
+    }

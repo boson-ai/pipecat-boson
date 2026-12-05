@@ -487,7 +487,7 @@ Connection options:
 | --- | --- | --- |
 | `url` | Required | Higgs Realtime WebSocket endpoint. |
 | `api_key` | Required for the hosted API | Boson API key sent as a Bearer token. |
-| `model` | `"higgs-realtime"` | Realtime model ID sent when the session is configured. |
+| `model` | `"higgs-realtime"` | Realtime model ID sent when the session is configured. Fixed once the session starts: a change while connected is ignored with a warning. |
 
 Optional session settings supported by Higgs Realtime:
 
