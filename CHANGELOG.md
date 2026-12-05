@@ -9,6 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Changing the model during a session no longer makes every later settings update fail. Higgs Realtime fixes the model when the session starts and rejects a `session.update` that changes it, and the service went on sending the new model with every later update, so later changes to the instructions, voice or tools were rejected too. While connected, the service now keeps the session's model and logs a warning, whether the change came as `model` or `session_properties.model`. A model change before the service connects still applies.
+- A Pipecat settings update of the transcription that names no model, such as one that only changes the language, no longer switches the transcription model to OpenAI's `gpt-realtime-whisper`. Pipecat fills that model in by default and Higgs Realtime rejects it, so that update and every later settings update failed. The service now keeps the transcription model in force unless the update names one.
+- Typed text that interrupts a spoken reply now stops it. The reply was cancelled on Higgs Realtime, but its audio already queued in the output kept playing, and the server was not told how much of it was heard. Typed text with `run_llm=True` now interrupts the pipeline and truncates the reply, as a spoken barge-in does.
 - An appended `system` message now reaches Higgs Realtime, as a `user` message. A lone appended system message was lifted out as session instructions that nothing applied, so the model never saw it, and with `run_llm=True` the reply in progress was cancelled for a new one that did not see it either. Higgs Realtime takes no `system` items, so the message goes in as Pipecat's adapters send any later system message, and as an appended `developer` message already did. To change the behavior prompt, send a settings update with `system_instruction`.
 
 ## [0.2.0] - 2026-12-05
