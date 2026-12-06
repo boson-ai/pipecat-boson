@@ -157,9 +157,11 @@ recovers from a dropped connection with `reset_conversation()` (README).
 - `reasoning`, `image` and `audio.input.transcription.keywords` are sent only once
   the application sets them: a model that does not reason, or takes no images,
   fails the `session.update` for any `reasoning.effort` or `image.input.mode`.
-  Pipecat's models cannot carry `image` or the keyword list, so those change
-  through the service's `set_*` methods, and a Pipecat transcription update keeps
-  the keyword list.
+  Pipecat's models cannot carry `image`, or the keyword list before Pipecat 1.16,
+  so those change through the service's `set_*` methods. A Pipecat transcription
+  update keeps the keyword list unless it names `keywords`, which then replace a
+  list given as `keyterms`: Boson takes `keyterms` as an alias and rejects a
+  payload that carries both.
 - A Pipecat transcription update always carries a model: `InputAudioTranscription`
   defaults it to OpenAI's `gpt-realtime-whisper`, which Boson rejects (`Invalid
   transcription.model ... not available on this endpoint`). The sync drops that
