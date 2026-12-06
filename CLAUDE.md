@@ -44,7 +44,7 @@ config), so new async tests must carry the marker.
 
 ## Architecture
 
-The whole package is three source modules under `pipecat_boson/realtime/`:
+The package is five source modules under `pipecat_boson/realtime/`:
 
 - **`config.py`** — pure, side-effect-free helpers that build Boson wire
   payloads and validate options. No Pipecat/websocket imports. This is where the
@@ -57,6 +57,16 @@ The whole package is three source modules under `pipecat_boson/realtime/`:
 
 - **`llm.py`** — `BosonRealtimeLLMService`, which subclasses Pipecat's
   `OpenAIRealtimeLLMService` and adapts it to Boson's protocol variations.
+
+- **`_pipecat_settings.py`** — translation between Pipecat's settings models and
+  the `_boson_*` payloads: merging an update into the stored `session_properties`
+  (`merge_model`), the turn-detection merge, pinning the model (`pin_model`), and
+  the `to_pipecat_*` projections. It imports Pipecat, so it is not part of
+  `config.py`. No side effects beyond two warnings for values Boson would reject.
+
+- **`append_relay.py`** — `BosonMessagesAppendRelay`, which carries an
+  `LLMMessagesAppendFrame`'s `run_llm` past Pipecat's user aggregator before
+  pipecat-ai 1.17; from 1.17 it passes every frame through.
 
 - **`_compat.py`** — the differences between the supported Pipecat versions,
   each detected once at import from Pipecat itself (a signature, an import,
@@ -73,11 +83,11 @@ are two representations on purpose:
 
 - `_boson_*` values hold what actually goes on the Boson wire.
 - Base Pipecat logic expects OpenAI conventions, so `__init__` translates via
-  the `_to_pipecat_*` helpers. Notably: server-VAD-disabled is `None` on the
+  the `to_pipecat_*` helpers. Notably: server-VAD-disabled is `None` on the
   Boson wire but must be `False` for Pipecat's base turn-detection logic.
 
 When Pipecat pushes runtime setting changes (`_update_settings`), the update is
-first merged into Pipecat's stored `session_properties` (`_merge_model`), because
+first merged into Pipecat's stored `session_properties` (`merge_model`), because
 Pipecat's `apply_update` replaces that field wholesale. Then
 `_sync_boson_settings_from_pipecat` mirrors only the fields the update set into
 the `_boson_*` fields, and a fresh `session.update` is sent; an update that
@@ -119,7 +129,7 @@ recovers from a dropped connection with `reset_conversation()` (README).
 - Model is sent only in `session.update`, never as a `?model=` query param
   (the base class appends one; `__init__` overwrites `base_url` afterward).
 - `response.create` payloads: `output_modalities` is rewritten to `modalities`
-  by `_normalize_response_create_payload` before send.
+  by `normalize_response_create_payload` (`config.py`) before send.
 - Turn detection is fixed once the session starts: Boson answers any later change
   except `create_response` / `interrupt_response` with a 400. While connected,
   `_sync_boson_settings_from_pipecat` ignores turn-detection changes with a warning
@@ -128,7 +138,7 @@ recovers from a dropped connection with `reset_conversation()` (README).
   400 (`model cannot be changed after session start`) and keeps the session. Pipecat
   stores a model from `model` or `session_properties.model`, and `_current_model` reads
   that store on every send, so while connected `_update_settings` pins the session's
-  model in both fields of the delta (`_pin_model`) before Pipecat applies it, with a
+  model in both fields of the delta (`pin_model`) before Pipecat applies it, with a
   warning.
 - A `turn_detection` payload without a `type` is server VAD on Boson.
 - `SimpleNamespace`-based attribute access (`_to_attr`) is used to read incoming

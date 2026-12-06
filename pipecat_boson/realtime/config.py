@@ -311,3 +311,23 @@ def build_session_update_payload(
     if image is not UNSET:
         payload["session"]["image"] = image
     return payload
+
+
+def normalize_response_create_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    # This service's own response.create payloads never carry modalities, but
+    # base-class pydantic events routed through send_client_event use OpenAI's
+    # "output_modalities" naming, which Boson expects as "modalities".
+    if payload.get("type") != "response.create":
+        return payload
+
+    response = payload.get("response")
+    if not isinstance(response, dict):
+        return payload
+    if "output_modalities" not in response:
+        return payload
+
+    normalized_response = dict(response)
+    output_modalities = normalized_response.pop("output_modalities")
+    if "modalities" not in normalized_response:
+        normalized_response["modalities"] = output_modalities
+    return {**payload, "response": normalized_response}
