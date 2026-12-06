@@ -1514,9 +1514,10 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                     if transcription.get("model") == _PIPECAT_DEFAULT_TRANSCRIPTION_MODEL:
                         transcription.pop("model", None)
                     # Keep the model and keyword list in force unless the update names them.
+                    update = build_input_audio_transcription(input_audio_transcription=transcription)
                     transcription = {
-                        **_transcription_kept_fields(self._boson_input_audio_transcription),
-                        **build_input_audio_transcription(input_audio_transcription=transcription),
+                        **_transcription_kept_fields(self._boson_input_audio_transcription, update),
+                        **update,
                     }
                 self._boson_input_audio_transcription = transcription
             if _field_was_set(audio_input, "noise_reduction"):
@@ -1600,12 +1601,17 @@ def _reasoning_from_pipecat(value: Any, current: dict[str, Any] | None | object)
     return {"effort": effort}
 
 
-def _transcription_kept_fields(transcription: Any) -> dict[str, Any]:
-    """The model and keyword list of a transcription payload, under the names they were given."""
+def _transcription_kept_fields(transcription: Any, update: dict[str, Any]) -> dict[str, Any]:
+    """The model and keyword list of ``transcription`` that ``update`` does not replace."""
 
     if not isinstance(transcription, dict):
         return {}
-    return {name: transcription[name] for name in ("model", "keywords", "keyterms") if name in transcription}
+    kept = {name: transcription[name] for name in ("model", "keywords", "keyterms") if name in transcription}
+    if "keywords" in update or "keyterms" in update:
+        # Boson rejects a payload that carries the list under both of its names.
+        kept.pop("keywords", None)
+        kept.pop("keyterms", None)
+    return kept
 
 
 def _turn_detection_fields(value: Any) -> dict[str, Any]:

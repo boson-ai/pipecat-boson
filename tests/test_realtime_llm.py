@@ -4492,3 +4492,22 @@ async def test_transcription_settings_update_that_names_a_model_switches_to_it()
         "model": "higgs-stt-3.2",
         "language": "en",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    "keywords" not in events.InputAudioTranscription.model_fields,
+    reason="Pipecat added transcription keywords in 1.16",
+)
+async def test_transcription_settings_update_with_keywords_replaces_keyterms():
+    # Boson takes `keyterms` as an alias of `keywords` and rejects a payload with both.
+    service = CapturingBosonRealtimeLLMService(
+        input_audio_transcription={"model": "higgs-stt-3.1", "keyterms": ["Pomelo"]},
+    )
+
+    await service._update_settings(transcription_update(service, keywords=["Higgs"]))
+
+    assert service.sent[-1]["session"]["audio"]["input"]["transcription"] == {
+        "model": "higgs-stt-3.1",
+        "keywords": ["Higgs"],
+    }
