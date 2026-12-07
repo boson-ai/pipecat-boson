@@ -55,7 +55,7 @@ from ._compat import (
     is_given,
     resolved,
 )
-from ._pipecat_settings import (
+from ._settings_translation import (
     drop_unsupported_eagerness,
     dump_model,
     field_was_set,

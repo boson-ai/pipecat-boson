@@ -58,11 +58,12 @@ The package is five source modules under `pipecat_boson/realtime/`:
 - **`llm.py`** — `BosonRealtimeLLMService`, which subclasses Pipecat's
   `OpenAIRealtimeLLMService` and adapts it to Boson's protocol variations.
 
-- **`_pipecat_settings.py`** — translation between Pipecat's settings models and
-  the `_boson_*` payloads: merging an update into the stored `session_properties`
-  (`merge_model`), the turn-detection merge, pinning the model (`pin_model`), and
-  the `to_pipecat_*` projections. It imports Pipecat, so it is not part of
-  `config.py`. No side effects beyond two warnings for values Boson would reject.
+- **`_settings_translation.py`** — translation between Pipecat's settings models
+  and the `_boson_*` payloads: merging an update into the stored
+  `session_properties` (`merge_model`), the turn-detection merge, pinning the
+  model (`pin_model`), and the `to_pipecat_*` projections. It imports Pipecat, so
+  it is not part of `config.py`. No side effects beyond two warnings for values
+  Boson would reject.
 
 - **`append_relay.py`** — `BosonMessagesAppendRelay`, which carries an
   `LLMMessagesAppendFrame`'s `run_llm` past Pipecat's user aggregator before
