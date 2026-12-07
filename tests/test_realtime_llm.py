@@ -57,6 +57,7 @@ from websockets.asyncio.client import connect as websocket_connect
 from websockets.asyncio.server import serve as websocket_serve
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
+import pipecat_boson.realtime._settings_translation as settings_translation
 import pipecat_boson.realtime.llm as realtime_llm
 from pipecat_boson.realtime import (
     BosonMessagesAppendIntent,
@@ -1960,7 +1961,9 @@ def test_merge_model_overlays_only_the_fields_an_update_set():
         ),
     )
 
-    merged = realtime_llm._merge_model(current, session_with_turn_detection(events.TurnDetection(threshold=0.7)))
+    merged = settings_translation.merge_model(
+        current, session_with_turn_detection(events.TurnDetection(threshold=0.7))
+    )
 
     assert merged.tool_choice == "none"
     assert merged.audio.input.transcription.model == "asr-v1"
@@ -1974,7 +1977,7 @@ def test_merge_model_overlays_only_the_fields_an_update_set():
 def test_merge_model_replaces_a_value_of_a_different_type(replacement):
     current = session_with_turn_detection(events.TurnDetection(threshold=0.6, silence_duration_ms=900))
 
-    merged = realtime_llm._merge_model(current, session_with_turn_detection(replacement))
+    merged = settings_translation.merge_model(current, session_with_turn_detection(replacement))
 
     assert merged.audio.input.turn_detection == replacement
 
@@ -1985,7 +1988,7 @@ def test_merge_model_clears_a_field_set_to_none():
     )
     update = events.SessionProperties(audio=events.AudioConfiguration(input=events.AudioInput(transcription=None)))
 
-    merged = realtime_llm._merge_model(current, update)
+    merged = settings_translation.merge_model(current, update)
 
     assert merged.audio.input.transcription is None
     assert merged.audio.input.turn_detection.threshold == 0.6
@@ -1995,7 +1998,7 @@ def test_merge_model_replaces_tools_and_keeps_the_objects_as_given():
     old_tools = ToolsSchema(standard_tools=[FunctionSchema("a", "a", {}, [])])
     new_tools = ToolsSchema(standard_tools=[FunctionSchema("b", "b", {}, [])])
 
-    merged = realtime_llm._merge_model(
+    merged = settings_translation.merge_model(
         events.SessionProperties(tools=old_tools), events.SessionProperties(tools=new_tools)
     )
 
@@ -2554,7 +2557,7 @@ def test_pin_model_returns_a_new_delta():
         model="model-2", session_properties=events.SessionProperties(model="model-2")
     )
 
-    pinned, refused = realtime_llm._pin_model(delta, "model-1")
+    pinned, refused = settings_translation.pin_model(delta, "model-1")
 
     assert refused
     assert (pinned.model, pinned.session_properties.model) == ("model-1", "model-1")

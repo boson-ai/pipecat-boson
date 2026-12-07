@@ -40,7 +40,6 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.realtime import events
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.utils.time import time_now_iso8601
-from pydantic import BaseModel
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
@@ -56,12 +55,22 @@ from ._compat import (
     is_given,
     resolved,
 )
+from ._settings_translation import (
+    drop_unsupported_eagerness,
+    dump_model,
+    field_was_set,
+    merge_model,
+    merge_turn_detection,
+    pin_model,
+    reasoning_from_pipecat,
+    to_pipecat_noise_reduction,
+    to_pipecat_transcription,
+    to_pipecat_turn_detection,
+    transcription_kept_fields,
+)
 from .append_relay import BosonMessagesAppendIntent
 from .config import (
-    DEFAULT_TURN_DETECTION,
     SAMPLE_RATE,
-    SUPPORTED_REASONING_EFFORTS,
-    SUPPORTED_SEMANTIC_EAGERNESS,
     UNSET,
     boson_tool_fields,
     build_image_input,
@@ -72,6 +81,7 @@ from .config import (
     build_transcription_keywords,
     build_turn_detection,
     input_audio_transcription_enabled,
+    normalize_response_create_payload,
     normalize_ws_url,
     resolve_output_modalities,
     split_whole_samples,
@@ -254,9 +264,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         # Pipecat's OpenAI service uses False, not None, to select local/manual
         # turn handling. Boson receives None on the wire when server VAD is
         # disabled, but base Pipecat logic must see False.
-        pipecat_turn_detection = _to_pipecat_turn_detection(turn_detection_config)
-        pipecat_transcription = _to_pipecat_transcription(transcription_config)
-        pipecat_noise_reduction = _to_pipecat_noise_reduction(noise_reduction_config)
+        pipecat_turn_detection = to_pipecat_turn_detection(turn_detection_config)
+        pipecat_transcription = to_pipecat_transcription(transcription_config)
+        pipecat_noise_reduction = to_pipecat_noise_reduction(noise_reduction_config)
         session_tools = None if tools is UNSET else tools
         # Boson times tool calls out and offers its own cancel_task: Pipecat's timer and cancel tools must stay off.
         default_tool_timeout = kwargs.pop("function_call_timeout_secs", None)
@@ -409,7 +419,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             payload = event.model_dump(exclude_none=True)
         else:
             payload = event
-        payload = _normalize_response_create_payload(payload)
+        payload = normalize_response_create_payload(payload)
         await self._ws_send(payload)
 
     async def send_image(self, image_url: str, *, item_id: str | None = None) -> str:
@@ -756,10 +766,10 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         if is_given(update):
             # Pipecat's apply_update replaces session_properties wholesale; merge so unmentioned fields survive.
             delta = copy.copy(delta)
-            delta.session_properties = _merge_model(assert_given(self._settings.session_properties), update)
+            delta.session_properties = merge_model(assert_given(self._settings.session_properties), update)
         if self._websocket is not None:
             # Boson fixes the model when the session starts and rejects any update that changes it.
-            delta, refused = _pin_model(delta, self._current_model())
+            delta, refused = pin_model(delta, self._current_model())
             if refused:
                 logger.warning("Boson fixes the model when the session starts; ignoring this model update.")
         changed = await super(OpenAIRealtimeLLMService, self)._update_settings(delta)
@@ -1477,8 +1487,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             self._boson_tool_choice = session_properties.tool_choice
         if session_properties.max_output_tokens is not None:
             self._boson_max_output_tokens = session_properties.max_output_tokens
-        if _field_was_set(session_properties, "reasoning"):
-            self._boson_reasoning = _reasoning_from_pipecat(session_properties.reasoning, self._boson_reasoning)
+        if field_was_set(session_properties, "reasoning"):
+            self._boson_reasoning = reasoning_from_pipecat(session_properties.reasoning, self._boson_reasoning)
         if session_properties.audio and session_properties.audio.output:
             output = session_properties.audio.output
             if output.voice is not None:
@@ -1487,9 +1497,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                 self._boson_speed = output.speed
         if session_properties.audio and session_properties.audio.input:
             audio_input = session_properties.audio.input
-            if _field_was_set(audio_input, "turn_detection"):
-                merged = _drop_unsupported_eagerness(
-                    _merge_turn_detection(
+            if field_was_set(audio_input, "turn_detection"):
+                merged = drop_unsupported_eagerness(
+                    merge_turn_detection(
                         self._boson_turn_detection or self._boson_last_enabled_turn_detection,
                         audio_input.turn_detection,
                     )
@@ -1502,13 +1512,13 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                     merged = self._boson_turn_detection
                     # Keep Pipecat's copy in step too, or repeating this request would look like no change.
                     stored_input = assert_given(self._settings.session_properties).audio.input
-                    stored_input.turn_detection = _to_pipecat_turn_detection(merged)
+                    stored_input.turn_detection = to_pipecat_turn_detection(merged)
                 if merged is not None:
                     # A copy: the live payload must not alias what we remember.
                     self._boson_last_enabled_turn_detection = dict(merged)
                 self._boson_turn_detection = merged
-            if _field_was_set(audio_input, "transcription"):
-                transcription = _dump_model(audio_input.transcription)
+            if field_was_set(audio_input, "transcription"):
+                transcription = dump_model(audio_input.transcription)
                 if isinstance(transcription, dict):
                     # Pipecat fills in its own default model, which Boson rejects; it never means the app chose it.
                     if transcription.get("model") == _PIPECAT_DEFAULT_TRANSCRIPTION_MODEL:
@@ -1516,156 +1526,12 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
                     # Keep the model and keyword list in force unless the update names them.
                     update = build_input_audio_transcription(input_audio_transcription=transcription)
                     transcription = {
-                        **_transcription_kept_fields(self._boson_input_audio_transcription, update),
+                        **transcription_kept_fields(self._boson_input_audio_transcription, update),
                         **update,
                     }
                 self._boson_input_audio_transcription = transcription
-            if _field_was_set(audio_input, "noise_reduction"):
-                self._boson_input_audio_noise_reduction = _dump_model(audio_input.noise_reduction)
-
-
-def _merge_model(current: BaseModel, update: BaseModel) -> BaseModel:
-    """``current`` with the fields ``update`` set laid over it.
-
-    Nested models of the same type merge field by field; anything else, such as a
-    list or a different VAD type, replaces the stored value.
-    """
-
-    changes = {}
-    for name in update.model_fields_set:
-        value = getattr(update, name)
-        stored = getattr(current, name, None)
-        if isinstance(value, BaseModel):
-            value = _merge_model(stored, value) if type(value) is type(stored) else value.model_copy(deep=True)
-        changes[name] = value
-    return current.model_copy(update=changes)
-
-
-def _pin_model(delta: Any, model: str) -> tuple[Any, bool]:
-    """``delta`` with both of its model fields set to ``model``, and whether it asked for another model.
-
-    Pipecat stores a model from either field and keeps the two in step.
-    """
-
-    properties = delta.session_properties
-    requested = [delta.model] if is_given(delta.model) else []
-    if is_given(properties):
-        requested.append(properties.model)
-    if all(value == model for value in requested):
-        return delta, False
-    delta = copy.copy(delta)
-    if is_given(delta.model):
-        delta.model = model
-    if is_given(properties):
-        delta.session_properties = properties.model_copy(update={"model": model})
-    return delta, True
-
-
-def _drop_unsupported_eagerness(turn_detection: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Strip an eagerness value Boson would refuse.
-
-    Boson accepts only ``"auto"`` and ends the session otherwise. Construction
-    rejects a bad value; dropping it here keeps a live session alive.
-    """
-
-    if not isinstance(turn_detection, dict):
-        return turn_detection
-    eagerness = turn_detection.get("eagerness")
-    if eagerness is None or eagerness in SUPPORTED_SEMANTIC_EAGERNESS:
-        return turn_detection
-    logger.warning(
-        f"Boson realtime API accepts only eagerness={SUPPORTED_SEMANTIC_EAGERNESS[0]!r}; "
-        f"dropping eagerness={eagerness!r} from the turn detection update."
-    )
-    sanitized = dict(turn_detection)
-    sanitized.pop("eagerness")
-    return sanitized
-
-
-def _reasoning_from_pipecat(value: Any, current: dict[str, Any] | None | object) -> dict[str, Any] | None | object:
-    """The Boson ``reasoning`` payload for a Pipecat ``Reasoning`` update.
-
-    Pipecat's model offers OpenAI's effort levels, which Boson fails the
-    ``session.update`` for. Dropping one keeps a live session alive.
-    """
-
-    effort = getattr(value, "effort", None)
-    if effort is None:
-        return None
-    if effort not in SUPPORTED_REASONING_EFFORTS:
-        logger.warning(
-            f"Boson realtime API accepts only a reasoning effort of {SUPPORTED_REASONING_EFFORTS}; "
-            f"dropping effort={effort!r} from the settings update."
-        )
-        return current
-    return {"effort": effort}
-
-
-def _transcription_kept_fields(transcription: Any, update: dict[str, Any]) -> dict[str, Any]:
-    """The model and keyword list of ``transcription`` that ``update`` does not replace."""
-
-    if not isinstance(transcription, dict):
-        return {}
-    kept = {name: transcription[name] for name in ("model", "keywords", "keyterms") if name in transcription}
-    if "keywords" in update or "keyterms" in update:
-        # Boson rejects a payload that carries the list under both of its names.
-        kept.pop("keywords", None)
-        kept.pop("keyterms", None)
-    return kept
-
-
-def _turn_detection_fields(value: Any) -> dict[str, Any]:
-    """The turn-detection fields a caller actually set, type excluded.
-
-    ``exclude_unset`` stops Pipecat's model defaults overwriting values the caller
-    never mentioned; this service's own model passes absent fields as None.
-    """
-
-    if hasattr(value, "model_dump"):
-        dumped = value.model_dump(exclude_unset=True)
-    elif isinstance(value, dict):
-        dumped = dict(value)
-    else:
-        return {}
-    return {name: field for name, field in dumped.items() if field is not None and name != "type"}
-
-
-def _turn_detection_type(value: Any) -> str | None:
-    """The VAD type a value implies, which its dump may omit."""
-
-    if isinstance(value, events.SemanticTurnDetection):
-        return "semantic_vad"
-    if isinstance(value, events.TurnDetection):
-        return "server_vad"
-    if isinstance(value, dict):
-        return value.get("type")
-    return getattr(value, "type", None)
-
-
-def _merge_turn_detection(current: dict[str, Any] | None, value: Any) -> dict[str, Any] | None:
-    """Overlay the fields a caller set onto the Boson payload.
-
-    Pipecat's models cannot express every field Boson accepts, so replacing the
-    payload would drop them on every settings update.
-    """
-
-    if value is False:
-        return None
-    if value is None or value is True:
-        # Only False opts out (Pipecat's convention); None and True re-enable the last configuration.
-        return dict(current) if isinstance(current, dict) else dict(DEFAULT_TURN_DETECTION)
-    fields = _turn_detection_fields(value)
-    vad_type = _turn_detection_type(value)
-    # Boson reads a missing type as server VAD.
-    current_type = (current.get("type") or "server_vad") if isinstance(current, dict) else None
-    if not isinstance(current, dict) or (vad_type and current_type != vad_type):
-        # A different VAD type shares no fields: start fresh.
-        return {**({"type": vad_type} if vad_type else {}), **fields}
-    merged = dict(current)
-    merged.update(fields)
-    if vad_type:
-        merged["type"] = vad_type
-    return merged
+            if field_was_set(audio_input, "noise_reduction"):
+                self._boson_input_audio_noise_reduction = dump_model(audio_input.noise_reduction)
 
 
 def _normalize_message_text(content: Any) -> str:
@@ -1710,23 +1576,6 @@ def _tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
     return names
 
 
-def _dump_model(value: Any) -> Any:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(exclude_none=True)
-    if isinstance(value, dict):
-        return dict(value)
-    return value
-
-
-def _field_was_set(value: Any, field: str) -> bool:
-    fields_set = getattr(value, "model_fields_set", None)
-    if fields_set is not None:
-        return field in fields_set
-    if isinstance(value, dict):
-        return field in value
-    return getattr(value, field, None) is not None
-
-
 def _response_client_event_id(response: Any) -> str | None:
     metadata = getattr(response, "metadata", None)
     if isinstance(metadata, dict):
@@ -1745,62 +1594,6 @@ def _conversation_item_id_from_error(error: Any, message: str) -> str | None:
     if message.startswith(prefix):
         return message[len(prefix) :]
     return None
-
-
-def _to_pipecat_turn_detection(
-    value: dict[str, Any] | None,
-) -> events.TurnDetection | events.SemanticTurnDetection | bool:
-    if value is None:
-        return False
-
-    turn_detection_type = value.get("type")
-    if turn_detection_type == "semantic_vad":
-        return events.SemanticTurnDetection(
-            eagerness=value.get("eagerness"),
-            create_response=value.get("create_response"),
-            interrupt_response=value.get("interrupt_response"),
-        )
-
-    return events.TurnDetection(
-        threshold=value.get("threshold"),
-        prefix_padding_ms=value.get("prefix_padding_ms"),
-        silence_duration_ms=value.get("silence_duration_ms"),
-    )
-
-
-def _to_pipecat_transcription(value: dict[str, Any] | object) -> events.InputAudioTranscription | None:
-    if not isinstance(value, dict) or not value.get("model"):
-        return None
-    return events.InputAudioTranscription(
-        model=value.get("model"),
-        language=value.get("language"),
-    )
-
-
-def _to_pipecat_noise_reduction(value: dict[str, Any] | None) -> events.InputAudioNoiseReduction | None:
-    if value is UNSET or not value:
-        return None
-    return events.InputAudioNoiseReduction(type=value.get("type"))
-
-
-def _normalize_response_create_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    # This service's own response.create payloads never carry modalities, but
-    # base-class pydantic events routed through send_client_event use OpenAI's
-    # "output_modalities" naming, which Boson expects as "modalities".
-    if payload.get("type") != "response.create":
-        return payload
-
-    response = payload.get("response")
-    if not isinstance(response, dict):
-        return payload
-    if "output_modalities" not in response:
-        return payload
-
-    normalized_response = dict(response)
-    output_modalities = normalized_response.pop("output_modalities")
-    if "modalities" not in normalized_response:
-        normalized_response["modalities"] = output_modalities
-    return {**payload, "response": normalized_response}
 
 
 def _response_error_message(response: Any) -> str:
