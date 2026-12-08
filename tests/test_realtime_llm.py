@@ -1800,6 +1800,18 @@ _ERRORS_BOSON_RECOVERS_FROM = {
         },
         0,
     ),
+    "cancel names another response": (
+        {
+            "type": "invalid_request_error",
+            "code": "response_id_mismatch",
+            "message": "Active response id is resp_b, got resp_a.",
+        },
+        0,
+    ),
+    "unknown previous item": (
+        {"type": "invalid_previous_item_id", "message": "previous_item_id 'item_a' not found in conversation"},
+        0,
+    ),
 }
 
 # Boson ends the session after these, then closes the websocket.

@@ -444,6 +444,10 @@ added.
 A model that takes no image input rejects the image. The rejection reaches
 the pipeline as a non-fatal `ErrorFrame`, and the session continues.
 
+`reset_conversation()` starts a new Higgs Realtime session and rebuilds the
+conversation from Pipecat's context, which does not hold images sent this way.
+Call `send_image` again after a reset if the model should still see the image.
+
 ## Stream camera or screen frames
 
 When a transport delivers video to the service, Pipecat sends its frames to
@@ -505,7 +509,8 @@ events above, or with a normal close, the service only logs it. Any other
 close, such as close code `1012` when the server restarts, also reaches the
 pipeline as a non-fatal `ErrorFrame`. Either way, nothing more reaches Higgs
 Realtime. To continue the call, call `await llm.reset_conversation()`, which
-opens a new session; otherwise, end the call.
+opens a new session; otherwise, end the call. Images sent with `send_image` are
+not carried over to the new session; see [Send an image](#send-an-image).
 
 ## Supported Higgs Realtime options
 
