@@ -224,14 +224,15 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             tool_choice: OpenAI-compatible tool choice value.
             turn_detection: Server VAD config. Omit for the default server VAD;
                 pass ``False`` or ``None`` to use local/manual turn boundaries.
-            input_audio_transcription: Optional transcription payload. Passing
-                ``None`` or omitting a model suppresses client-facing user
-                transcript events.
+            input_audio_transcription: Optional transcription payload. ``None``
+                or ``False`` sends ``null``; that, or a payload without a model,
+                suppresses client-facing user transcript events.
             input_audio_transcription_model: Convenience transcription model.
             input_audio_transcription_language: Convenience transcription language.
             input_audio_transcription_keywords: Words to bias the transcript
                 toward, such as product names. Omit it to send no list.
             input_audio_noise_reduction: Optional noise reduction config or type.
+                ``None`` or ``False`` turns it off.
             truncation: Boson input truncation mode, ``"auto"`` or ``"disabled"``.
             reasoning_effort: ``"on"`` or ``"off"``: whether a reasoning model
                 thinks before it answers. Omit it to use the model's default. A

@@ -4514,3 +4514,15 @@ async def test_transcription_settings_update_with_keywords_replaces_keyterms():
         "model": "higgs-stt-3.1",
         "keywords": ["Higgs"],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("off", [None, False])
+async def test_audio_input_options_turned_off_send_null(off):
+    service = CapturingBosonRealtimeLLMService(input_audio_transcription=off, input_audio_noise_reduction=off)
+
+    await service._send_session_update()
+
+    audio_input = service.sent[-1]["session"]["audio"]["input"]
+    assert audio_input["transcription"] is None
+    assert audio_input["noise_reduction"] is None
