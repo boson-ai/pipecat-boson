@@ -4,37 +4,21 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import contextlib
-import importlib.metadata
-import json
 import socket
 from array import array
-from types import SimpleNamespace
 
 import pytest
 from pipecat.frames.frames import (
     EndFrame,
-    ErrorFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
-    LLMFullResponseStartFrame,
-    LLMTextFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
-    TTSStartedFrame,
-    TTSStoppedFrame,
-    TTSTextFrame,
     TTSUpdateSettingsFrame,
 )
-from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineWorker
-from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import LLMAssistantAggregator
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.tts_service import TextAggregationMode
 from pipecat.transcriptions.language import Language
-from pipecat.workers.runner import WorkerRunner
+from tts_helpers import START, FakeBoson, errors, heard, llm_reply, pcm, running_pipeline, talking_to, wait_until
 from websockets.asyncio.server import serve
 
 import pipecat_boson.tts.tts as tts_module
@@ -48,158 +32,6 @@ BOSON_LANGUAGES = set(
     "lin lit ltz lug luo mal mar mhr mkd mlt mon mri msa mya nan nep nld nor nso nya oci orm pan pol por pus ron rus "
     "slk slv sna snd som spa sqi srp swa swe tam tel tgk tgl tha tur uig ukr umb urd uzb vie wol xho yor yue zul".split()
 )
-
-# What every ``start`` asks for.
-START = {"model": "higgs-tts-3.1", **({"timestamps": True} if tts_module.REPORT_WORDS else {})}
-
-
-def pcm(number):
-    """20 ms of audio whose every sample is ``number``, so a test can tell which reply it came from."""
-
-    return array("h", [number] * 480).tobytes()
-
-
-class FakeBoson:
-    """A local speech WebSocket. With ``answers``, it speaks the Nth reply as ``pcm(N)``; otherwise the test does."""
-
-    def __init__(self, answers=True):
-        self.answers = answers
-        self.messages = []
-        self.api_keys = []
-        self.sockets = []
-        self.closed_by_client = []
-
-    async def handle(self, websocket):
-        self.sockets.append(websocket)
-        self.api_keys.append(websocket.request.headers["Authorization"])
-        async for message in websocket:
-            self.messages.append(json.loads(message))
-            if self.messages[-1]["type"] == "start":
-                await self.send("started", session_id="session-1")
-            elif self.messages[-1]["type"] == "flush" and self.answers:
-                await self.speak(self.count("flush"))
-        self.closed_by_client.append(websocket.close_code)
-
-    async def send(self, message_type, **fields):
-        await self.sockets[-1].send(json.dumps({"type": message_type, **fields}))
-
-    async def send_audio(self, audio):
-        await self.send("audio", data=base64.b64encode(audio).decode())
-
-    async def speak(self, number):
-        await self.send_audio(pcm(number))
-        await self.send("flushed")
-
-    async def send_word_times(self, text, *pieces):
-        """Time pieces of ``text`` 100 ms apart, sending each one twice, as Boson does."""
-
-        end, entries = 0, []
-        for index, piece in enumerate(pieces):
-            start = text.index(piece, end)
-            end = start + len(piece)
-            times = {"start_ms": index * 100, "end_ms": None}
-            entries.append({"index": index, "text": piece, "start_idx": start, "end_idx": end, **times})
-        await self.send("timestamps", entries=entries)
-        await self.send("timestamps", entries=entries)
-
-    def count(self, message_type):
-        return sum(message["type"] == message_type for message in self.messages)
-
-    @property
-    def texts(self):
-        return [message["text"] for message in self.messages if message["type"] == "text"]
-
-    @property
-    def starts(self):
-        return [message["request"] for message in self.messages if message["type"] == "start"]
-
-
-class FrameRecorder(FrameProcessor):
-    def __init__(self, direction):
-        super().__init__()
-        self.direction = direction
-        self.frames = []
-
-    async def process_frame(self, frame, direction):
-        await super().process_frame(frame, direction)
-        if direction == self.direction:
-            self.frames.append(frame)
-        await self.push_frame(frame, direction)
-
-
-async def wait_until(condition, timeout=10.0):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not condition():
-        assert asyncio.get_running_loop().time() < deadline, "timed out waiting for the pipeline"
-        await asyncio.sleep(0.005)
-
-
-@contextlib.asynccontextmanager
-async def running_pipeline(url, **kwargs):
-    tts = BosonTTSService(api_key="test-key", url=url, **kwargs)
-    upstream, downstream = FrameRecorder(FrameDirection.UPSTREAM), FrameRecorder(FrameDirection.DOWNSTREAM)
-    context = LLMContext()
-    worker = PipelineWorker(Pipeline([upstream, tts, downstream, LLMAssistantAggregator(context)]))
-    runner = WorkerRunner(handle_sigint=False)
-    await runner.add_workers(worker)
-    run = asyncio.create_task(runner.run())
-    try:
-        yield SimpleNamespace(
-            tts=tts,
-            worker=worker,
-            run=run,
-            say=worker.queue_frames,
-            frames=downstream.frames,
-            upstream=upstream.frames,
-            context=context,
-        )
-    finally:
-        if not run.done():
-            await worker.cancel()
-        await asyncio.wait_for(run, 10)
-
-
-@contextlib.asynccontextmanager
-async def talking_to(boson, **kwargs):
-    async with serve(boson.handle, "127.0.0.1", 0) as server:
-        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-        async with running_pipeline(url, **kwargs) as bot:
-            await wait_until(lambda: boson.messages)
-            yield bot
-
-
-def heard(bot):
-    """What the bot said, in order: "start", "stop", and the number of each reply's audio."""
-
-    said = []
-    for frame in bot.frames:
-        if isinstance(frame, TTSStartedFrame):
-            said.append("start")
-        elif isinstance(frame, TTSStoppedFrame):
-            said.append("stop")
-        elif isinstance(frame, TTSAudioRawFrame):
-            said.extend(sorted(set(array("h", frame.audio))))
-    return said
-
-
-def errors(bot):
-    return [frame.error for frame in bot.upstream if isinstance(frame, ErrorFrame)]
-
-
-def words(bot):
-    """The words reported as spoken, in order."""
-
-    return [frame.text for frame in bot.frames if isinstance(frame, TTSTextFrame)]
-
-
-def remembered(bot):
-    """What the LLM's context says the bot said."""
-
-    return [message["content"] for message in bot.context.get_messages() if message["role"] == "assistant"]
-
-
-def llm_reply(*pieces):
-    return [LLMFullResponseStartFrame(), *map(LLMTextFrame, pieces), LLMFullResponseEndFrame()]
 
 
 # Connecting
@@ -456,146 +288,6 @@ async def test_an_interruption_after_a_reply_cancels_nothing():
 
         assert boson.count("cancel") == 0
         assert heard(bot) == ["start", 1, "stop", "start", 2, "stop"]
-
-
-# Word times
-
-
-def reports_words(test):
-    """Run ``test`` in both text aggregation modes, where this Pipecat version reports words."""
-
-    test = pytest.mark.parametrize("mode", [TextAggregationMode.TOKEN, TextAggregationMode.SENTENCE])(test)
-    return pytest.mark.skipif(not tts_module.REPORT_WORDS, reason="needs pipecat-ai 1.13")(test)
-
-
-@pytest.mark.parametrize(
-    ("text", "piece", "word"),
-    [
-        ("Bravo, well done.", "Br", "Bravo,"),
-        ("I don't know.", "don", "don't"),
-        ("It's on Dec. 5th, OK?", "Dec. 5th", "Dec. 5th,"),
-        ("The end", "end", "end"),
-        ("你好，今天天气很好。", "你好", "你好，"),
-        ("今天天气很好。", "天气", "天气"),
-    ],
-)
-def test_finds_the_whole_word_a_piece_begins(text, piece, word):
-    start = text.index(piece)
-
-    assert tts_module.whole_word(text, start, start + len(piece)) == word
-
-
-def test_reports_words_from_pipecat_1_13_on():
-    major, minor, *_ = importlib.metadata.version("pipecat-ai").split(".")
-
-    assert tts_module.REPORT_WORDS == ((int(major), int(minor)) >= (1, 13))
-
-
-@reports_words
-@pytest.mark.asyncio
-async def test_reports_each_word_once_and_whole(mode, monkeypatch):
-    boson = FakeBoson(answers=False)
-    async with talking_to(boson, text_aggregation_mode=mode) as bot:
-        reported, report = [], bot.tts.add_word_timestamps
-
-        async def add_word_timestamps(word_times, *args, **kwargs):
-            reported.extend(word_times)
-            await report(word_times, *args, **kwargs)
-
-        monkeypatch.setattr(bot.tts, "add_word_timestamps", add_word_timestamps)
-        await bot.say(llm_reply("I", " don", "'t", " know", "."))
-        await wait_until(lambda: boson.count("flush") == 1)
-        await boson.send_audio(pcm(1))
-        await boson.send_word_times("".join(boson.texts), "I", "don", "t", "know")
-        await boson.send("flushed")
-        await wait_until(lambda: "stop" in heard(bot))
-
-        assert reported == [("I", 0), ("don't", 0.1), ("know.", 0.3)]
-        assert words(bot) == ["I", "don't", "know."]
-        await wait_until(lambda: remembered(bot) == ["I don't know."])
-
-
-@reports_words
-@pytest.mark.asyncio
-async def test_an_interrupted_reply_is_remembered_only_as_far_as_it_was_spoken(mode):
-    boson = FakeBoson(answers=False)
-    async with talking_to(boson, text_aggregation_mode=mode) as bot:
-        await bot.say(llm_reply("Your", " appointment", " is", " Thursday", ".", " Bring", " your", " ID", "."))
-        await wait_until(lambda: boson.count("flush") == 1)
-        await boson.send_audio(pcm(1))
-        await boson.send_word_times("".join(boson.texts), "Your", "appoint", "ment", "is")
-        await wait_until(lambda: len(words(bot)) == 3)
-        await bot.say([InterruptionFrame()])
-        await wait_until(lambda: remembered(bot))
-
-        assert remembered(bot) == ["Your appointment is"]
-
-
-@reports_words
-@pytest.mark.asyncio
-async def test_words_go_to_the_reply_being_spoken(mode):
-    boson = FakeBoson(answers=False)
-    async with talking_to(boson, text_aggregation_mode=mode) as bot:
-        await bot.say([TTSSpeakFrame("One two."), TTSSpeakFrame("Three four.")])
-        await wait_until(lambda: boson.count("flush") == 2)
-        for number, text in enumerate(boson.texts, start=1):
-            await boson.send_audio(pcm(number))
-            await boson.send_word_times(text, *text.strip(" .").split())
-            await boson.send("flushed")
-        await wait_until(lambda: heard(bot).count("stop") == 2)
-
-        spoken = [(frame.context_id, frame.text) for frame in bot.frames if isinstance(frame, TTSTextFrame)]
-        first, second = dict.fromkeys(context_id for context_id, _ in spoken)
-        assert spoken == [(first, "One"), (first, "two."), (second, "Three"), (second, "four.")]
-
-
-@reports_words
-@pytest.mark.asyncio
-async def test_an_interrupted_replys_late_words_do_not_reach_the_next(mode):
-    boson = FakeBoson(answers=False)
-    async with talking_to(boson, text_aggregation_mode=mode) as bot:
-        await bot.say([TTSSpeakFrame("Some old words.")])
-        await wait_until(lambda: boson.count("flush") == 1)
-        await boson.send_audio(pcm(1))
-        await wait_until(lambda: 1 in heard(bot))
-        await bot.say([InterruptionFrame(), TTSSpeakFrame("New words.")])
-        await wait_until(lambda: boson.count("flush") == 2)
-        await boson.send_word_times("Some old words.", "old", "words")
-        await boson.send("cancelled")
-        await boson.send_audio(pcm(2))
-        await boson.send_word_times("New words.", "New", "words")
-        await boson.send("flushed")
-        await wait_until(lambda: "stop" in heard(bot))
-
-        assert words(bot) == ["New", "words."]
-
-
-@reports_words
-@pytest.mark.asyncio
-async def test_adds_no_spaces_to_a_script_without_them(mode):
-    boson = FakeBoson(answers=False)
-    async with talking_to(boson, text_aggregation_mode=mode) as bot:
-        await bot.say(llm_reply("你好", "，今天", "天气很好", "。我们去", "公园吧", "。"))
-        await wait_until(lambda: boson.count("flush") == 1)
-        await boson.send_audio(pcm(1))
-        await boson.send_word_times("".join(boson.texts), "你好", "今天", "天气")
-        await wait_until(lambda: len(words(bot)) == 3)
-        await bot.say([InterruptionFrame()])
-        await wait_until(lambda: remembered(bot))
-
-        assert remembered(bot) == ["你好，今天天气"]
-
-
-@pytest.mark.asyncio
-async def test_reports_no_words_before_pipecat_1_13(monkeypatch):
-    monkeypatch.setattr(tts_module, "REPORT_WORDS", False)
-    boson = FakeBoson()
-    async with talking_to(boson) as bot:
-        await bot.say([TTSSpeakFrame("Hello there.")])
-        await wait_until(lambda: "stop" in heard(bot))
-
-        assert boson.starts == [{"model": "higgs-tts-3.1"}]
-        assert "".join(words(bot)) == "Hello there."
 
 
 # Problems
