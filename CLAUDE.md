@@ -221,8 +221,8 @@ recovers from a dropped connection with `reset_conversation()` (README).
 it in a real pipeline against a local stand-in for Boson.
 
 - **Replies.** Boson's audio does not say which reply it belongs to, but Boson speaks
-  replies in order and sends `flushed` after each. `_replies` queues the Pipecat context
-  IDs that Boson still owes audio, and audio goes to the first. When a `TTSSpeakFrame`
+  replies in order and sends `flushed` after each. `_replies` queues the replies Boson
+  still owes audio, and audio goes to the first. When a `TTSSpeakFrame`
   arrives inside an LLM reply that then goes on, that reply is in the queue twice, so
   `_finish_reply` closes its audio context only at the last entry.
 - **Interruptions.** Boson can send a little more audio after `cancel`, and never sends
@@ -233,6 +233,12 @@ it in a real pipeline against a local stand-in for Boson.
   but Boson still speaks the reply, and later ones wait behind it. So `_begin_reply`
   cancels the earlier replies once all their contexts are closed, and `_update_settings`
   stops waiting for them.
+- **Words.** Boson times pieces of words, by their position in the reply's text, and
+  Pipecat puts a space between any two it is given. So each `_Reply` keeps the text it
+  sent, and `_handle_timestamps` looks up the whole word there. Scripts written without
+  spaces (`UNSPACED`) are reported piece by piece instead. This needs pipecat-ai 1.13
+  (`REPORT_WORDS`): before it, a service that reports words loses the end frame of an LLM
+  response that says nothing, and before 1.7 it repeats the text of queued replies.
 - **Settings.** Boson reads them only from `start`, the first message on a connection.
   `_connect_websocket` sends it, because Pipecat calls that method alone to reconnect.
   `_update_settings` reconnects, after the replies still due have been spoken.
