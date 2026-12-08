@@ -139,14 +139,19 @@ def build_input_audio_transcription(
     model: str = "",
     language: str | None = None,
     keywords: list[str] | None = None,
-) -> dict[str, Any] | object:
-    """Build the optional input audio transcription payload for session.update."""
+) -> dict[str, Any] | None | object:
+    """Build the optional input audio transcription payload for session.update.
 
+    ``None`` or ``False`` turns it off (``null``) unless a convenience option is given.
+    """
+
+    if input_audio_transcription is False:
+        input_audio_transcription = None
     has_convenience_options = any(value is not None and value != "" for value in (model, language, keywords))
     if input_audio_transcription is UNSET and not has_convenience_options:
         return UNSET
     if input_audio_transcription is None and not has_convenience_options:
-        return UNSET
+        return None
 
     transcription = dict(input_audio_transcription) if input_audio_transcription not in (UNSET, None) else {}
     transcription.pop("temperature", None)
@@ -175,7 +180,7 @@ def build_noise_reduction(value: Any = UNSET) -> dict[str, Any] | None | object:
 
     if value is UNSET:
         return UNSET
-    if value is None:
+    if value is None or value is False:
         return None
     if isinstance(value, str):
         return {"type": value}

@@ -70,8 +70,9 @@ def test_input_audio_transcription_event_gate_requires_model():
     assert input_audio_transcription_enabled({"model": "whisper-1"}) is True
 
 
-def test_build_input_audio_transcription_omits_none_without_convenience_fields():
-    assert build_input_audio_transcription(input_audio_transcription=None) is UNSET
+def test_build_input_audio_transcription_turns_off_for_none_or_false_without_convenience_fields():
+    assert build_input_audio_transcription(input_audio_transcription=None) is None
+    assert build_input_audio_transcription(input_audio_transcription=False) is None
     assert build_input_audio_transcription(input_audio_transcription={"language": "zh"}) == {"language": "zh"}
     assert build_input_audio_transcription(input_audio_transcription=None, model="whisper-1") == {"model": "whisper-1"}
     assert build_input_audio_transcription(
@@ -82,6 +83,7 @@ def test_build_input_audio_transcription_omits_none_without_convenience_fields()
 def test_noise_reduction_normalizes_string_and_dict():
     assert build_noise_reduction() is UNSET
     assert build_noise_reduction(None) is None
+    assert build_noise_reduction(False) is None
     assert build_noise_reduction("near_field") == {"type": "near_field"}
     assert build_noise_reduction({"type": "far_field"}) == {"type": "far_field"}
 

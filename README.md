@@ -208,8 +208,9 @@ llm = BosonRealtimeLLMService(
 )
 ```
 
-Omitting `input_audio_transcription`, passing `None`, or passing a dictionary
-without a non-empty `model` suppresses client-facing user transcript events.
+Omitting `input_audio_transcription`, passing `None` or `False`, or passing a
+dictionary without a non-empty `model` suppresses client-facing user transcript
+events.
 Higgs Realtime still understands the audio and can respond.
 
 To help the transcript get domain words right, such as product names and proper
@@ -525,7 +526,7 @@ Optional session settings supported by Higgs Realtime:
 | `input_audio_transcription_model` | `""` | Convenience option for the transcription model. |
 | `input_audio_transcription_language` | `None` | Convenience option for the transcription language. |
 | `input_audio_transcription_keywords` | Not set | Words to bias the transcript toward, such as product names. |
-| `input_audio_noise_reduction` | Not set | OpenAI-compatible `{"type": "near_field"}` or `{"type": "far_field"}` input noise reduction setting. The corresponding type string is also accepted. |
+| `input_audio_noise_reduction` | Not set | OpenAI-compatible `{"type": "near_field"}` or `{"type": "far_field"}` input noise reduction setting. The corresponding type string is also accepted. `None` or `False` turns it off. |
 | `truncation` | `"auto"` | `"auto"` enables smart context summarization when the selected model publishes a context limit; `"disabled"` turns it off. |
 | `reasoning_effort` | Not set | `"on"` or `"off"`: whether a reasoning model thinks before it answers. When omitted, the model's default is used. |
 | `image_input_mode` | Not set | `"image"` or `"video"`: how images are given to the model. When omitted, the model's default is used. |
