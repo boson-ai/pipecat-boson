@@ -262,9 +262,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         reasoning_config = build_reasoning(UNSET if reasoning_effort is None else reasoning_effort)
         image_config = build_image_input(UNSET if image_input_mode is None else image_input_mode)
 
-        # Pipecat's OpenAI service uses False, not None, to select local/manual
-        # turn handling. Boson receives None on the wire when server VAD is
-        # disabled, but base Pipecat logic must see False.
+        # Pipecat's copy keeps Pipecat's convention, where only False opts out of server VAD and None means
+        # its default; Boson's wire uses None for off. The service itself decides from the Boson payload
+        # (_is_turn_detection_disabled), so this only keeps Pipecat's copy consistent.
         pipecat_turn_detection = to_pipecat_turn_detection(turn_detection_config)
         pipecat_transcription = to_pipecat_transcription(transcription_config)
         pipecat_noise_reduction = to_pipecat_noise_reduction(noise_reduction_config)
@@ -408,6 +408,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
 
             self._websocket = await websocket_connect(uri=self.base_url, additional_headers=headers)
             self._receive_task = self.create_task(self._receive_task_handler())
+            # Pipecat's OpenAI service waits for session.created to send its settings. Boson sends
+            # session.created only in reply to the first session.update, so send it now.
             await self._send_session_update()
         except Exception as e:  # noqa: BLE001 - Surface connection setup failures as Pipecat ErrorFrames.
             await self.push_error(error_msg=f"Error connecting to Boson realtime API: {e}", exception=e)
@@ -433,7 +435,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         has added the image. A model that takes no image input rejects it: the
         rejection reaches the pipeline as a non-fatal ``ErrorFrame`` and the
         session continues. Like any client event, the image is dropped while
-        the service is not connected.
+        the service is not connected. The image is not in Pipecat's context, so
+        the new session that ``reset_conversation()`` starts does not have it;
+        send it again.
 
         Args:
             image_url: The image as a data URI, such as
