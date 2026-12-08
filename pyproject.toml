@@ -22,6 +22,12 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 
+[project.urls]
+Repository = "https://github.com/boson-ai/pipecat-boson"
+Documentation = "https://github.com/boson-ai/pipecat-boson#readme"
+Changelog = "https://github.com/boson-ai/pipecat-boson/blob/main/CHANGELOG.md"
+Issues = "https://github.com/boson-ai/pipecat-boson/issues"
+
 [project.optional-dependencies]
 webrtc = [
     "pipecat-ai[runner,webrtc]>=1.4.0,<1.18",
