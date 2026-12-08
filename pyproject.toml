@@ -11,6 +11,7 @@ license = "BSD-2-Clause"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
+    "aiohttp>=3.11.12,<4",
     "loguru>=0.7.3,<1",
     "pipecat-ai>=1.4.0,<1.18",
     "websockets>=13.1",

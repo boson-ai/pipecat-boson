@@ -8,21 +8,9 @@ import importlib.metadata
 import pytest
 from pipecat.frames.frames import InterruptionFrame, TTSSpeakFrame, TTSStartedFrame, TTSTextFrame
 from pipecat.services.tts_service import TextAggregationMode
-from tts_helpers import FakeBoson, heard, llm_reply, pcm, talking_to, wait_until
+from tts_helpers import FakeBoson, heard, llm_reply, pcm, remembered, talking_to, wait_until, words
 
 import pipecat_boson.tts.tts as tts_module
-
-
-def words(bot):
-    """The words reported as spoken, in order."""
-
-    return [frame.text for frame in bot.frames if isinstance(frame, TTSTextFrame)]
-
-
-def remembered(bot):
-    """What the LLM's context says the bot said."""
-
-    return [message["content"] for message in bot.context.get_messages() if message["role"] == "assistant"]
 
 
 def reports_words(test):

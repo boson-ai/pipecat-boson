@@ -18,9 +18,10 @@ from pipecat.frames.frames import (
     TTSAudioRawFrame,
     TTSStartedFrame,
     TTSStoppedFrame,
+    TTSTextFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineWorker
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMAssistantAggregator
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -118,10 +119,16 @@ async def wait_until(condition, timeout=10.0):
 
 @contextlib.asynccontextmanager
 async def running_pipeline(url, **kwargs):
-    tts = BosonTTSService(api_key="test-key", url=url, **kwargs)
+    async with running(BosonTTSService(api_key="test-key", url=url, **kwargs)) as bot:
+        yield bot
+
+
+@contextlib.asynccontextmanager
+async def running(tts, **params):
     upstream, downstream = FrameRecorder(FrameDirection.UPSTREAM), FrameRecorder(FrameDirection.DOWNSTREAM)
     context = LLMContext()
-    worker = PipelineWorker(Pipeline([upstream, tts, downstream, LLMAssistantAggregator(context)]))
+    pipeline = Pipeline([upstream, tts, downstream, LLMAssistantAggregator(context)])
+    worker = PipelineWorker(pipeline, params=PipelineParams(**params))
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     run = asyncio.create_task(runner.run())
@@ -162,6 +169,18 @@ def heard(bot):
         elif isinstance(frame, TTSAudioRawFrame):
             said.extend(sorted(set(array("h", frame.audio))))
     return said
+
+
+def words(bot):
+    """The words reported as spoken, in order."""
+
+    return [frame.text for frame in bot.frames if isinstance(frame, TTSTextFrame)]
+
+
+def remembered(bot):
+    """What the LLM's context says the bot said."""
+
+    return [message["content"] for message in bot.context.get_messages() if message["role"] == "assistant"]
 
 
 def errors(bot):
