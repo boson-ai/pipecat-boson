@@ -4,13 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`pipecat-boson` is a small, standalone Python package with two
+`pipecat-boson` is a small, standalone Python package with three
 [Pipecat](https://github.com/pipecat-ai/pipecat) services:
 `BosonRealtimeLLMService`, which exposes the Boson Realtime API as a
-speech-to-speech `LLMService`, and `BosonTTSService`, which speaks with Higgs TTS.
-It is intentionally isolated from Boson's backend; the only runtime contracts are
-two WebSocket protocols, Boson's OpenAI-compatible realtime interface and its
-speech interface, which share nothing.
+speech-to-speech `LLMService`, and `BosonTTSService` and `BosonHttpTTSService`,
+which speak with Higgs TTS over a WebSocket and over HTTP. It is intentionally
+isolated from Boson's backend; the only runtime contracts are Boson's
+OpenAI-compatible realtime WebSocket and its speech WebSocket and HTTP endpoint.
+Realtime and speech share nothing.
 
 ## Commands
 
@@ -49,7 +50,7 @@ config), so new async tests must carry the marker.
 
 ## Architecture
 
-The TTS service is one source module, `pipecat_boson/tts/tts.py` (see "Higgs TTS"
+The TTS services are one source module, `pipecat_boson/tts/tts.py` (see "Higgs TTS"
 below). The realtime service is five, under `pipecat_boson/realtime/`:
 
 - **`config.py`** — pure, side-effect-free helpers that build Boson wire
@@ -256,12 +257,30 @@ it in a real pipeline against a local stand-in for Boson (`tests/tts_helpers.py`
   is on only in sentence mode. `pause_frame_processing` is off because there, a reply
   with no audio would hold the pipeline until the user interrupts.
 
+`BosonHttpTTSService`, in the same file, subclasses Pipecat's `TTSService` and makes one
+request per sentence. An interruption cancels the request, so it needs none of the above
+but the words.
+
+- **Words.** Boson times each sentence from 0, and Pipecat the whole audio context. So each
+  sentence is a `_Reply` whose `clock_start` is minus the audio before it. `_sentences`
+  keeps the latest one per context, since a `TTSSpeakFrame` can cut into a reply, and an
+  interruption drops it, since Pipecat can then use the context ID again. Requests always ask
+  for timestamps, so that the response has one format on every Pipecat version.
+- **Nothing to say.** Boson answers text without a letter or number outside its control tags
+  with a 400, such as an emoji that ends a reply, so `run_tts` skips it. Pipecat closes an
+  HTTP reply's context only if its last sentence had audio, and otherwise waits 3 seconds,
+  so `flush_audio` closes it.
+- **Long lines.** aiohttp refuses to read a line over 128 KB, about 2 seconds of audio, so
+  `read_events` splits the lines itself.
+- **The API key.** The `repr` of an aiohttp error has the request's headers, so errors are
+  reported with `str`. Before 1.13, Pipecat sends their text to the client as it is.
+
 ## Conventions
 
 - Ruff config in `pyproject.toml`: line length 119, `preview = true`, includes
   the `CPY` (copyright) rule — source files carry `# ruff: noqa: CPY001` headers.
-- Public entry points are `from pipecat_boson.tts import BosonTTSService` and
-  `from pipecat_boson.realtime import BosonRealtimeLLMService`. The realtime one is
+- Public entry points are `from pipecat_boson.tts import BosonHttpTTSService, BosonTTSService`
+  and `from pipecat_boson.realtime import BosonRealtimeLLMService`. The realtime one is
   lazily imported via `__getattr__` in `realtime/__init__.py` so importing the package
   doesn't pull Pipecat until the service is actually used.
 - Targets `pipecat-ai>=1.4.0,<1.18` and Python 3.11+. Raise the cap only after a new
