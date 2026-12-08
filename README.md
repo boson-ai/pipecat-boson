@@ -639,6 +639,8 @@ Some things to know:
 * Before `pipecat-ai` 1.13, the service does not track which words were spoken,
   so after an interruption the conversation context can include text the user
   did not hear.
+* An interrupted reply in Chinese or Japanese is kept up to the end of the
+  sentence being spoken, instead of the last word.
 * On `pipecat-ai` 1.4 to 1.6, `TOKEN` mode splits the bot's transcript into
   pieces of words. Use `SENTENCE` there if you show or store the transcript.
 
