@@ -130,7 +130,7 @@ Terminal session events (`session.idle_timeout`, `session.max_duration_reached`)
 set `_boson_terminal_session_event_type` so a subsequent websocket close is
 logged as expected rather than surfaced as an error frame. The service never
 reconnects on its own, following Pipecat's OpenAI realtime service; an app
-recovers from a dropped connection with `reset_conversation()` (README).
+recovers from a dropped connection with `reset_conversation()` (`docs/realtime.md`).
 
 ### Boson-vs-OpenAI wire quirks handled here
 
@@ -277,6 +277,8 @@ but the words.
 
 ## Conventions
 
+- `README.md` is the short introduction, and the details are in `docs/realtime.md` and
+  `docs/tts.md`. PyPI shows the README too, so its links are full URLs.
 - Ruff config in `pyproject.toml`: line length 119, `preview = true`, includes
   the `CPY` (copyright) rule — source files carry `# ruff: noqa: CPY001` headers.
 - Public entry points are `from pipecat_boson.tts import BosonHttpTTSService, BosonTTSService`
