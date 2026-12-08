@@ -549,8 +549,9 @@ other rate, such as Pipecat's default 16 kHz, is converted to 24 kHz before it i
 ## Use Higgs TTS
 
 `BosonTTSService` speaks an LLM's replies with Higgs TTS 3.1. It sends the text
-as the LLM writes it and plays the audio as it arrives, and it stops speaking
-when the user interrupts. It needs only your Boson API key:
+as the LLM writes it and plays the audio as it arrives. When the user
+interrupts, it stops speaking, and the conversation context keeps only the words
+the user heard. It needs only your Boson API key:
 
 ```python
 import os
@@ -635,8 +636,11 @@ Some things to know:
 * Each running pipeline holds one connection open, and Boson
   [limits how many](https://docs.boson.ai/models/higgs-tts/streaming#limits-and-billing)
   an API key can have.
-* After an interruption, the conversation context can include text the user did
-  not hear, because the service does not use word timestamps yet.
+* Before `pipecat-ai` 1.13, the service does not track which words were spoken,
+  so after an interruption the conversation context can include text the user
+  did not hear.
+* An interrupted reply in Chinese or Japanese is kept up to the end of the
+  sentence being spoken, instead of the last word.
 * On `pipecat-ai` 1.4 to 1.6, `TOKEN` mode splits the bot's transcript into
   pieces of words. Use `SENTENCE` there if you show or store the transcript.
 

@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from collections import deque
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
@@ -53,6 +55,30 @@ LANGUAGES = {
 }
 # fmt: on
 
+# Whether to report each word as it is spoken. Before pipecat-ai 1.13, doing so would lose the
+# end of an LLM response that says nothing, such as a tool call.
+REPORT_WORDS = hasattr(WebsocketTTSService, "_handle_llm_response_end")
+
+# Where a word ends: at a space, or at the end of a Chinese or Japanese sentence.
+WORD_END = re.compile(r"\s|(?<=[。！？])(?=\w)")
+
+
+@dataclass
+class _Reply:
+    """A reply Boson still owes us audio for."""
+
+    context_id: str
+    text: str = ""  # What we have sent to Boson.
+    spoken: int = 0  # How many characters of it we have reported to Pipecat.
+    audio_secs: float = 0.0  # How much audio we have received.
+    clock_start: float = 0.0  # Where in that audio Pipecat's clock for the words starts.
+
+
+def whole_word(text: str, start: int, end: int) -> str:
+    """Extend the piece ``text[start:end]`` to the end of its word."""
+    match = WORD_END.search(text, end)
+    return text[start : match.start() if match else len(text)]
+
 
 class BosonTTSService(WebsocketTTSService):
     """Speaks text with Boson's Higgs TTS."""
@@ -77,6 +103,7 @@ class BosonTTSService(WebsocketTTSService):
             # In token mode, Pipecat 1.4 would add the space after every token, splitting words.
             append_trailing_space=text_aggregation_mode == TextAggregationMode.SENTENCE,
             push_start_frame=True,
+            push_text_frames=not REPORT_WORDS,
             settings=default_settings,
             **kwargs,
         )
@@ -84,8 +111,8 @@ class BosonTTSService(WebsocketTTSService):
         self._api_key = api_key
         self._url = url
         self._receive_task = None
-        # Replies Boson still owes us audio for, oldest first. Each is a Pipecat context ID.
-        self._replies: deque[str] = deque()
+        # Replies Boson still owes us audio for, oldest first.
+        self._replies: deque[_Reply] = deque()
         # The reply we are still sending text for.
         self._open_reply: str | None = None
         self._half_sample = b""
@@ -164,6 +191,7 @@ class BosonTTSService(WebsocketTTSService):
         """Build the settings for Boson's ``start`` message, leaving out any that are ``None``."""
         settings = self._settings
         request = {"model": settings.model, "voice": settings.voice, "language": settings.language, **settings.extra}
+        request["timestamps"] = REPORT_WORDS or None
         return {key: value for key, value in request.items() if value is not None}
 
     async def _send(self, message_type: str, **fields):
@@ -188,6 +216,8 @@ class BosonTTSService(WebsocketTTSService):
             return  # From an interrupted reply, or no reply is waiting for it.
         elif event_type == "audio":
             await self._handle_audio(base64.b64decode(event["data"]))
+        elif event_type == "timestamps":
+            await self._handle_timestamps(event["entries"])
         elif event_type == "flushed":
             await self._finish_reply()
 
@@ -197,14 +227,27 @@ class BosonTTSService(WebsocketTTSService):
         end = len(audio) - len(audio) % 2
         self._half_sample = audio[end:]
 
-        context_id = self._replies[0]
-        frame = TTSAudioRawFrame(audio[:end], SAMPLE_RATE, 1, context_id=context_id)
-        await self.append_to_audio_context(context_id, frame)
+        reply = self._replies[0]
+        reply.audio_secs += end / 2 / SAMPLE_RATE
+        frame = TTSAudioRawFrame(audio[:end], SAMPLE_RATE, 1, context_id=reply.context_id)
+        await self.append_to_audio_context(reply.context_id, frame)
+
+    async def _handle_timestamps(self, entries: list[dict[str, Any]]):
+        reply = self._replies[0]
+        for entry in entries:
+            # Boson sends most entries twice and splits some words. Report each word once, whole.
+            if entry["start_idx"] < reply.spoken:
+                continue
+            word = whole_word(reply.text, entry["start_idx"], entry["end_idx"])
+            reply.spoken = entry["start_idx"] + len(word)
+            # At 0 seconds, Pipecat would put the word in the previous reply.
+            secs = max(entry["start_ms"] / 1000 - reply.clock_start, 0.001)
+            await self.add_word_timestamps([(word, secs)], reply.context_id)
 
     async def _finish_reply(self):
-        context_id = self._replies.popleft()
+        context_id = self._replies.popleft().context_id
         self._half_sample = b""
-        if context_id in self._replies:
+        if any(reply.context_id == context_id for reply in self._replies):
             return  # A TTSSpeakFrame cut into this reply, and the rest of it is still to come.
         await self.append_to_audio_context(context_id, TTSStoppedFrame(context_id=context_id))
         await self.remove_audio_context(context_id)
@@ -214,6 +257,7 @@ class BosonTTSService(WebsocketTTSService):
         try:
             if context_id != self._open_reply:
                 await self._begin_reply(context_id)
+            self._replies[-1].text += text
             await self._send("text", text=text)
             await self.start_tts_usage_metrics(text)
             yield None
@@ -229,11 +273,11 @@ class BosonTTSService(WebsocketTTSService):
         # Pipecat gives up on a reply after 3 seconds without audio. Don't make this one wait behind it.
         if self._replies and not self._is_waiting_for_audio():
             await self._cancel_replies()
-        self._replies.append(context_id)
+        self._replies.append(_Reply(context_id))
         self._open_reply = context_id
 
     def _is_waiting_for_audio(self) -> bool:
-        return any(self.audio_context_available(reply) for reply in self._replies)
+        return any(self.audio_context_available(reply.context_id) for reply in self._replies)
 
     async def flush_audio(self, context_id: str | None = None):
         """Tell Boson the reply is complete."""
@@ -244,6 +288,13 @@ class BosonTTSService(WebsocketTTSService):
             await self._send("flush")
         except Exception as e:
             logger.error(f"{self} could not send flush: {e}")
+
+    async def on_audio_context_completed(self, context_id: str):
+        """Follow Pipecat's clock, which restarts if it stops waiting for a reply that then goes on."""
+        for reply in self._replies:
+            if reply.context_id == context_id:
+                reply.clock_start = reply.audio_secs
+        await super().on_audio_context_completed(context_id)
 
     async def on_audio_context_interrupted(self, context_id: str):
         """Stop Boson's speech when the user interrupts"""

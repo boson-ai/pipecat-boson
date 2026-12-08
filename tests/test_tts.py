@@ -4,33 +4,21 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import contextlib
-import json
 import socket
 from array import array
-from types import SimpleNamespace
 
 import pytest
 from pipecat.frames.frames import (
     EndFrame,
-    ErrorFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
-    LLMFullResponseStartFrame,
-    LLMTextFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
-    TTSStartedFrame,
-    TTSStoppedFrame,
     TTSUpdateSettingsFrame,
 )
-from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineWorker
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.tts_service import TextAggregationMode
 from pipecat.transcriptions.language import Language
-from pipecat.workers.runner import WorkerRunner
+from tts_helpers import START, FakeBoson, errors, heard, llm_reply, pcm, running_pipeline, talking_to, wait_until
 from websockets.asyncio.server import serve
 
 import pipecat_boson.tts.tts as tts_module
@@ -46,129 +34,6 @@ BOSON_LANGUAGES = set(
 )
 
 
-def pcm(number):
-    """20 ms of audio whose every sample is ``number``, so a test can tell which reply it came from."""
-
-    return array("h", [number] * 480).tobytes()
-
-
-class FakeBoson:
-    """A local speech WebSocket. With ``answers``, it speaks the Nth reply as ``pcm(N)``; otherwise the test does."""
-
-    def __init__(self, answers=True):
-        self.answers = answers
-        self.messages = []
-        self.api_keys = []
-        self.sockets = []
-        self.closed_by_client = []
-
-    async def handle(self, websocket):
-        self.sockets.append(websocket)
-        self.api_keys.append(websocket.request.headers["Authorization"])
-        async for message in websocket:
-            self.messages.append(json.loads(message))
-            if self.messages[-1]["type"] == "start":
-                await self.send("started", session_id="session-1")
-            elif self.messages[-1]["type"] == "flush" and self.answers:
-                await self.speak(self.count("flush"))
-        self.closed_by_client.append(websocket.close_code)
-
-    async def send(self, message_type, **fields):
-        await self.sockets[-1].send(json.dumps({"type": message_type, **fields}))
-
-    async def send_audio(self, audio):
-        await self.send("audio", data=base64.b64encode(audio).decode())
-
-    async def speak(self, number):
-        await self.send_audio(pcm(number))
-        await self.send("flushed")
-
-    def count(self, message_type):
-        return sum(message["type"] == message_type for message in self.messages)
-
-    @property
-    def texts(self):
-        return [message["text"] for message in self.messages if message["type"] == "text"]
-
-    @property
-    def starts(self):
-        return [message["request"] for message in self.messages if message["type"] == "start"]
-
-
-class FrameRecorder(FrameProcessor):
-    def __init__(self, direction):
-        super().__init__()
-        self.direction = direction
-        self.frames = []
-
-    async def process_frame(self, frame, direction):
-        await super().process_frame(frame, direction)
-        if direction == self.direction:
-            self.frames.append(frame)
-        await self.push_frame(frame, direction)
-
-
-async def wait_until(condition, timeout=10.0):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not condition():
-        assert asyncio.get_running_loop().time() < deadline, "timed out waiting for the pipeline"
-        await asyncio.sleep(0.005)
-
-
-@contextlib.asynccontextmanager
-async def running_pipeline(url, **kwargs):
-    tts = BosonTTSService(api_key="test-key", url=url, **kwargs)
-    upstream, downstream = FrameRecorder(FrameDirection.UPSTREAM), FrameRecorder(FrameDirection.DOWNSTREAM)
-    worker = PipelineWorker(Pipeline([upstream, tts, downstream]))
-    runner = WorkerRunner(handle_sigint=False)
-    await runner.add_workers(worker)
-    run = asyncio.create_task(runner.run())
-    try:
-        yield SimpleNamespace(
-            tts=tts,
-            worker=worker,
-            run=run,
-            say=worker.queue_frames,
-            frames=downstream.frames,
-            upstream=upstream.frames,
-        )
-    finally:
-        if not run.done():
-            await worker.cancel()
-        await asyncio.wait_for(run, 10)
-
-
-@contextlib.asynccontextmanager
-async def talking_to(boson, **kwargs):
-    async with serve(boson.handle, "127.0.0.1", 0) as server:
-        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-        async with running_pipeline(url, **kwargs) as bot:
-            await wait_until(lambda: boson.messages)
-            yield bot
-
-
-def heard(bot):
-    """What the bot said, in order: "start", "stop", and the number of each reply's audio."""
-
-    said = []
-    for frame in bot.frames:
-        if isinstance(frame, TTSStartedFrame):
-            said.append("start")
-        elif isinstance(frame, TTSStoppedFrame):
-            said.append("stop")
-        elif isinstance(frame, TTSAudioRawFrame):
-            said.extend(sorted(set(array("h", frame.audio))))
-    return said
-
-
-def errors(bot):
-    return [frame.error for frame in bot.upstream if isinstance(frame, ErrorFrame)]
-
-
-def llm_reply(*pieces):
-    return [LLMFullResponseStartFrame(), *map(LLMTextFrame, pieces), LLMFullResponseEndFrame()]
-
-
 # Connecting
 
 
@@ -176,7 +41,7 @@ def llm_reply(*pieces):
 async def test_start_names_the_model_and_leaves_the_rest_to_boson():
     boson = FakeBoson()
     async with talking_to(boson):
-        assert boson.messages == [{"type": "start", "request": {"model": "higgs-tts-3.1"}}]
+        assert boson.messages == [{"type": "start", "request": START}]
         assert boson.api_keys == ["Bearer test-key"]
 
 
@@ -185,7 +50,7 @@ async def test_start_sends_the_settings_the_caller_gave():
     boson = FakeBoson()
     settings = BosonTTSService.Settings(voice="becky", language=Language.EN_US, extra={"normalize": False})
     async with talking_to(boson, settings=settings):
-        assert boson.starts == [{"model": "higgs-tts-3.1", "voice": "becky", "language": "eng", "normalize": False}]
+        assert boson.starts == [{**START, "voice": "becky", "language": "eng", "normalize": False}]
 
 
 @pytest.mark.parametrize(
@@ -246,6 +111,13 @@ async def test_sends_an_llm_reply_as_it_is_written_and_speaks_it():
             {"type": "flush"},
         ]
         assert heard(bot) == ["start", 1, "stop"]
+
+
+@pytest.mark.asyncio
+async def test_an_llm_response_that_says_nothing_still_ends():
+    async with talking_to(FakeBoson()) as bot:
+        await bot.say(llm_reply())
+        await wait_until(lambda: any(isinstance(frame, LLMFullResponseEndFrame) for frame in bot.frames))
 
 
 @pytest.mark.asyncio
@@ -467,7 +339,7 @@ async def test_reconnects_when_the_connection_drops():
         await boson.speak(2)
         await wait_until(lambda: "stop" in heard(bot))
 
-        assert boson.starts[1] == {"model": "higgs-tts-3.1", "voice": "becky"}
+        assert boson.starts[1] == {**START, "voice": "becky"}
         assert [said for said in heard(bot) if said != "start"] == [2, "stop"]
 
 
@@ -539,7 +411,7 @@ async def test_a_new_voice_reconnects_once_the_current_reply_is_spoken():
         await boson.speak(2)
         await wait_until(lambda: heard(bot).count("stop") == 2)
 
-        assert boson.starts == [{"model": "higgs-tts-3.1"}, {"model": "higgs-tts-3.1", "voice": "becky"}]
+        assert boson.starts == [START, {**START, "voice": "becky"}]
         assert heard(bot) == ["start", 1, "stop", "start", 2, "stop"]
 
 

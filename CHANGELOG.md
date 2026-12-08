@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
-- `BosonTTSService`, in `pipecat_boson.tts`, speaks with Higgs TTS 3.1 in a pipeline that has its own speech-to-text and LLM services. It sends text to Higgs TTS as the LLM writes it, stops speaking when the user interrupts, and reconnects if the connection drops. `examples/pipecat_boson_tts_agent.py` runs it in the browser.
+- `BosonTTSService`, in `pipecat_boson.tts`, speaks with Higgs TTS 3.1 in a pipeline that has its own speech-to-text and LLM services. It sends text to Higgs TTS as the LLM writes it, stops speaking when the user interrupts, and reconnects if the connection drops. On `pipecat-ai` 1.13 and later, the conversation context keeps only the words of an interrupted reply that the user heard. `examples/pipecat_boson_tts_agent.py` runs it in the browser.
 
 ### Removed
 
