@@ -433,7 +433,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         has added the image. A model that takes no image input rejects it: the
         rejection reaches the pipeline as a non-fatal ``ErrorFrame`` and the
         session continues. Like any client event, the image is dropped while
-        the service is not connected.
+        the service is not connected. The image is not in Pipecat's context, so
+        the new session that ``reset_conversation()`` starts does not have it;
+        send it again.
 
         Args:
             image_url: The image as a data URI, such as
