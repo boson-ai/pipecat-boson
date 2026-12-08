@@ -48,7 +48,7 @@ async def get_weather(params: FunctionCallParams, location: str) -> None:
 
 
 def readme_tools():
-    # The declaration the README shows: a Python function next to the server tool.
+    # The declaration docs/realtime.md shows: a Python function next to the server tool.
     return ToolsSchema(standard_tools=[get_weather], custom_tools={AdapterType.OPENAI: [copy.deepcopy(WEB_SEARCH)]})
 
 
