@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pipecat-boson"
 version = "0.2.0"
-description = "Pipecat realtime LLM service for the Boson Realtime API"
+description = "Pipecat services for Boson AI's Higgs Realtime and Higgs TTS"
 readme = "README.md"
 license = "BSD-2-Clause"
 license-files = ["LICENSE"]

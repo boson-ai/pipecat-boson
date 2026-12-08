@@ -31,6 +31,7 @@ def test_manifest_declares_existing_community_integration_files():
 
     assert (repo_root / "CHANGELOG.md").is_file()
     assert (repo_root / "examples/pipecat_boson_realtime_agent.py").is_file()
+    assert (repo_root / "examples/pipecat_boson_tts_agent.py").is_file()
 
 
 def test_importing_the_service_raises_no_deprecation_warning_from_this_package():
@@ -39,7 +40,7 @@ def test_importing_the_service_raises_no_deprecation_warning_from_this_package()
         "import warnings\n"
         "with warnings.catch_warnings(record=True) as caught:\n"
         "    warnings.simplefilter('always')\n"
-        "    import pipecat_boson.realtime.append_relay, pipecat_boson.realtime.llm\n"
+        "    import pipecat_boson.realtime.append_relay, pipecat_boson.realtime.llm, pipecat_boson.tts\n"
         "print([f'{w.filename}: {w.message}' for w in caught\n"
         "       if issubclass(w.category, DeprecationWarning) and 'pipecat_boson' in w.filename])\n"
     )

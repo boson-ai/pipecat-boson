@@ -4,11 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`pipecat-boson` is a small, standalone Python package that exposes the Boson
-Realtime API to [Pipecat](https://github.com/pipecat-ai/pipecat) pipelines as a
-single speech-to-speech `LLMService`: `BosonRealtimeLLMService`. It is
-intentionally isolated from Boson's backend; the only runtime contract is the
-Boson realtime WebSocket protocol (Boson's OpenAI-compatible realtime interface).
+`pipecat-boson` is a small, standalone Python package with two
+[Pipecat](https://github.com/pipecat-ai/pipecat) services:
+`BosonRealtimeLLMService`, which exposes the Boson Realtime API as a
+speech-to-speech `LLMService`, and `BosonTTSService`, which speaks with Higgs TTS.
+It is intentionally isolated from Boson's backend; the only runtime contracts are
+two WebSocket protocols, Boson's OpenAI-compatible realtime interface and its
+speech interface, which share nothing.
 
 ## Commands
 
@@ -31,7 +33,7 @@ check. A release is a PR, then a workflow run:
 2. Once it is merged, run Actions → Release and approve the `pypi` environment.
    The workflow uploads to PyPI and tags the release; it never pushes to git.
 
-Running the WebRTC browser example needs the heavier `webrtc` extra (pulls in
+Running a WebRTC browser example needs the heavier `webrtc` extra (pulls in
 `opencv-python`) and a `.env` (copy from `.env.example`):
 
 ```bash
@@ -39,12 +41,16 @@ uv run --extra webrtc --python 3.12 python examples/pipecat_boson_realtime_agent
   -t webrtc --host 127.0.0.1 --port 7860
 ```
 
+The TTS example, `examples/pipecat_boson_tts_agent.py`, runs the same way and also
+needs `OPENAI_API_KEY`.
+
 Tests use explicit `@pytest.mark.asyncio` markers (there is no `asyncio_mode`
 config), so new async tests must carry the marker.
 
 ## Architecture
 
-The package is five source modules under `pipecat_boson/realtime/`:
+The TTS service is one source module, `pipecat_boson/tts/tts.py` (see "Higgs TTS"
+below). The realtime service is five, under `pipecat_boson/realtime/`:
 
 - **`config.py`** — pure, side-effect-free helpers that build Boson wire
   payloads and validate options. No Pipecat/websocket imports. This is where the
@@ -208,13 +214,46 @@ recovers from a dropped connection with `reset_conversation()` (README).
   task to cancel and still runs, and on 1.13+ Pipecat would send the result of
   a forgotten call as a `system` message, which Boson rejects.
 
+### Higgs TTS
+
+`BosonTTSService` (`pipecat_boson/tts/tts.py`) subclasses Pipecat's
+`WebsocketTTSService`. It shares no code with `realtime/`. `tests/test_tts.py` runs
+it in a real pipeline against a local stand-in for Boson.
+
+- **Replies.** Boson's audio does not say which reply it belongs to, but Boson speaks
+  replies in order and sends `flushed` after each. `_replies` queues the Pipecat context
+  IDs that Boson still owes audio, and audio goes to the first. When a `TTSSpeakFrame`
+  arrives inside an LLM reply that then goes on, that reply is in the queue twice, so
+  `_finish_reply` closes its audio context only at the last entry.
+- **Interruptions.** Boson can send a little more audio after `cancel`, and never sends
+  `flushed` for a cancelled reply. So `on_audio_context_interrupted` empties `_replies`,
+  and `_handle_event` drops audio until every `cancel` has been answered with
+  `cancelled` (`_pending_cancels`).
+- **Slow replies.** Pipecat closes a reply's audio context after 3 seconds without audio,
+  but Boson still speaks the reply, and later ones wait behind it. So `_begin_reply`
+  cancels the earlier replies once all their contexts are closed, and `_update_settings`
+  stops waiting for them.
+- **Settings.** Boson reads them only from `start`, the first message on a connection.
+  `_connect_websocket` sends it, because Pipecat calls that method alone to reconnect.
+  `_update_settings` reconnects, after the replies still due have been spoken.
+- **Errors.** `started` does not mean the settings are valid: an unknown voice fails at
+  the first text, with `internal_error` and close code 1011. Pipecat's receive loop
+  reconnects by itself; once it gives up, `_begin_reply` tries again for each reply.
+- **Heartbeats.** Boson closes a connection that is idle for about 5 minutes. An empty
+  `text` message every minute keeps it open.
+- **Pipecat 1.4.** It does not disconnect on stop or cancel, so the service overrides
+  both. In token mode it adds `append_trailing_space` after every token, so that option
+  is on only in sentence mode. `pause_frame_processing` is off because there, a reply
+  with no audio would hold the pipeline until the user interrupts.
+
 ## Conventions
 
 - Ruff config in `pyproject.toml`: line length 119, `preview = true`, includes
   the `CPY` (copyright) rule — source files carry `# ruff: noqa: CPY001` headers.
-- Public entry point is `from pipecat_boson.realtime import BosonRealtimeLLMService`;
-  it is lazily imported via `__getattr__` in `realtime/__init__.py` so importing
-  the package doesn't pull Pipecat until the service is actually used.
+- Public entry points are `from pipecat_boson.tts import BosonTTSService` and
+  `from pipecat_boson.realtime import BosonRealtimeLLMService`. The realtime one is
+  lazily imported via `__getattr__` in `realtime/__init__.py` so importing the package
+  doesn't pull Pipecat until the service is actually used.
 - Targets `pipecat-ai>=1.4.0,<1.18` and Python 3.11+. Raise the cap only after a new
   Pipecat minor passes the suite. CI tests the newest Pipecat the cap allows plus
   the older versions listed in the `compat` job in `.github/workflows/ci.yml`.

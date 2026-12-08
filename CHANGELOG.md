@@ -11,6 +11,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Log a warning when Higgs Realtime sends an updated transcript for a user turn the service has already forwarded. The server does this when one turn spans several speech segments; the conversation keeps the first transcript, because Pipecat's context can only add one. The warning names the item and both lengths, not the text.
 
+### Added
+
+- `BosonTTSService`, in `pipecat_boson.tts`, speaks with Higgs TTS 3.1 in a pipeline that has its own speech-to-text and LLM services. It sends text to Higgs TTS as the LLM writes it, stops speaking when the user interrupts, and reconnects if the connection drops. `examples/pipecat_boson_tts_agent.py` runs it in the browser.
+
 ### Removed
 
 - **Breaking:** the `on_should_end_call` event. The Higgs Realtime server no longer sends `should_end_call` and no longer looks for the `<Finish>` marker that triggered it, so the event could never fire, and an application that ended the call from it kept the call open. To migrate, remove `<Finish>` from your prompts, since the model would now say it, and end the call from your application. Registering a handler for the event now logs Pipecat's `event handler on_should_end_call not registered` warning.
