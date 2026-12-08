@@ -135,8 +135,17 @@ pipeline = Pipeline(
 )
 ```
 
+* When the user interrupts, the bot stops, and the conversation keeps only the
+  words they heard.
+* Every word is [timed as it is spoken](https://github.com/boson-ai/pipecat-boson/blob/main/docs/tts.md#get-word-timestamps),
+  which you can use for captions.
+* Your LLM can add [emotions and sounds](https://github.com/boson-ai/pipecat-boson/blob/main/docs/tts.md#add-emotions-and-sounds),
+  such as laughter.
+* You can [choose from many voices](https://github.com/boson-ai/pipecat-boson/blob/main/docs/tts.md#choose-a-voice),
+  or use your own, and change it during a call.
+
 The [Higgs TTS guide](https://github.com/boson-ai/pipecat-boson/blob/main/docs/tts.md)
-covers changing the voice during a call, using HTTP, and the other options.
+covers these, using HTTP, and the other options.
 
 ## Run the examples
 

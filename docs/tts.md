@@ -8,7 +8,9 @@ the user heard.
 To install the package or run the example, see the [README](../README.md).
 
 * [Add the service to a Pipecat pipeline](#add-the-service-to-a-pipecat-pipeline)
-* [Change the voice during a call](#change-the-voice-during-a-call)
+* [Choose a voice](#choose-a-voice)
+* [Get word timestamps](#get-word-timestamps)
+* [Add emotions and sounds](#add-emotions-and-sounds)
 * [Use HTTP instead of a WebSocket](#use-http-instead-of-a-websocket)
 * [Options](#options)
 * [Good to know](#good-to-know)
@@ -50,7 +52,25 @@ reply being spoken is lost.
 For a complete bot, see the
 [example](../examples/pipecat_boson_tts_agent.py).
 
-## Change the voice during a call
+## Choose a voice
+
+Set `voice` to one of Boson's preset voices, such as:
+
+| Voice | Description |
+| --- | --- |
+| `louise` | Female, warm and conversational. The default. |
+| `becky` | Female, friendly and easy to talk to. |
+| `lindsey` | Female, bright and upbeat. |
+| `adam` | Male, clear and confident, like a broadcaster. |
+| `erik` | Male, relaxed and casual. |
+| `jonah` | Male, resonant and expressive. |
+
+You can [listen to these and others](https://docs.boson.ai/models/higgs-tts/voices)
+in Boson's documentation. To use a voice of your own,
+[create it](https://docs.boson.ai/models/higgs-tts/voices#custom-voices) and set
+`voice` to its ID.
+
+### Change the voice during a call
 
 Queue a settings update with the settings to change:
 
@@ -62,6 +82,66 @@ await worker.queue_frame(TTSUpdateSettingsFrame(delta=BosonTTSService.Settings(v
 
 Higgs TTS takes its settings only when a connection opens, so the service
 reconnects to apply them. It lets Higgs TTS finish the current reply first.
+
+## Get word timestamps
+
+The service times each word as it is spoken, with nothing to turn on. So when
+the user interrupts, the conversation context keeps only the words they heard.
+
+You can also use the times to show captions. This processor gets each word, in a
+`TTSTextFrame`, at the moment the user hears it:
+
+```python
+from pipecat.frames.frames import TTSTextFrame
+from pipecat.processors.frame_processor import FrameProcessor
+
+
+class Captions(FrameProcessor):
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TTSTextFrame):
+            print(frame.text)
+        await self.push_frame(frame, direction)
+```
+
+Put it right after the transport's output:
+
+```python
+pipeline = Pipeline(
+    [
+        # ...
+        tts,
+        transport.output(),
+        Captions(),
+        assistant_aggregator,
+    ]
+)
+```
+
+Word timestamps need `pipecat-ai` 1.13 or later. Before that, after an
+interruption the context can include text the user did not hear. Chinese and
+Japanese are timed by the sentence instead of the word.
+
+## Add emotions and sounds
+
+Higgs TTS acts out [tags](https://docs.boson.ai/models/higgs-tts/tags) in the
+text, such as `<|emotion:elation|>` and `<|sfx:laughter|>`. To have your LLM use
+them, tell it how in its instructions:
+
+```python
+INSTRUCTIONS = (
+    "You are a friendly voice assistant. When it fits, start a sentence with "
+    "<|emotion:elation|>, <|emotion:surprise|> or <|emotion:sadness|> to show how you feel, "
+    "or with <|sfx:laughter|> to laugh. Don't use any other tags."
+)
+```
+
+* Tags are not read aloud. The conversation context keeps them, and captions leave
+  them out, except for one that ends a reply.
+* Tell the LLM exactly which tags it can use. A sentence with a tag that isn't on
+  Boson's list is not spoken, and the rest of the reply can be lost with it.
+* With `BosonHttpTTSService`, an emotion lasts only for its own sentence, and a
+  sound at the very end of a reply is left out.
 
 ## Use HTTP instead of a WebSocket
 
@@ -115,7 +195,7 @@ Fields of `Settings`, for both services:
 | Field | Default | Description |
 | --- | --- | --- |
 | `model` | `"higgs-tts-3.1"` | Higgs TTS model ID. |
-| `voice` | Not set | [Voice preset or voice ID](https://docs.boson.ai/models/higgs-tts/voices). Some presets work only with `higgs-tts-3.1`. When omitted, the server default is used. |
+| `voice` | Not set | [Voice](#choose-a-voice) preset or voice ID. Some presets work only with `higgs-tts-3.1`. When omitted, the server default is used. |
 | `language` | Not set | Language of the text, such as `Language.EN` or `"en"`. When omitted, Higgs TTS works it out from the text. Leave it out if the text mixes languages. |
 | `extra` | `{}` | Any other field of the [request](https://docs.boson.ai/api-reference/audio/create-a-speech), such as `{"normalize": False}`. |
 
@@ -124,14 +204,6 @@ Fields of `Settings`, for both services:
 * Each pipeline running `BosonTTSService` holds one connection open, and Boson
   [limits how many](https://docs.boson.ai/models/higgs-tts/streaming#limits-and-billing)
   an API key can have.
-* Before `pipecat-ai` 1.13, the services do not track which words were spoken.
-  After an interruption, the conversation context can include text the user did
-  not hear.
-* With `BosonHttpTTSService`, a delivery
-  [tag](https://docs.boson.ai/models/higgs-tts/tags) such as
-  `<|emotion:elation|>` affects only the sentence it is in.
-* An interrupted reply in Chinese or Japanese is kept up to the end of the
-  sentence being spoken, instead of the last word.
 * On `pipecat-ai` 1.4 to 1.6, the `TOKEN` mode of `BosonTTSService` splits the
   bot's transcript into pieces of words. Use `SENTENCE` there if you show or
   store the transcript.
