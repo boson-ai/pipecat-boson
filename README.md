@@ -1,12 +1,16 @@
-# Use Higgs Realtime with Pipecat
+# Use Higgs Realtime and Higgs TTS with Pipecat
 
-> Build low-latency voice agents with Higgs Realtime and
+> Build low-latency voice agents with Higgs Realtime, Higgs TTS and
 > [Pipecat](https://docs.pipecat.ai/).
 
-The `pipecat-boson` package exposes Higgs Realtime as a Pipecat
-speech-to-speech `LLMService`. It receives live audio or text, manages the
-conversation, calls tools, and streams audio or text responses. A voice
-pipeline does not need separate STT, LLM, and TTS services.
+The `pipecat-boson` package has two Pipecat services:
+
+* **`BosonRealtimeLLMService`** exposes Higgs Realtime as a speech-to-speech
+  `LLMService`. It receives live audio or text, manages the conversation, calls
+  tools, and streams audio or text responses. A voice pipeline does not need
+  separate STT, LLM, and TTS services.
+* **`BosonTTSService`** speaks with Higgs TTS, in a pipeline that has its own
+  STT and LLM services. See [Use Higgs TTS](#use-higgs-tts).
 
 This integration is developed and maintained by [Boson AI](https://www.boson.ai/).
 
@@ -14,7 +18,7 @@ This integration is developed and maintained by [Boson AI](https://www.boson.ai/
 
 * Python 3.11 or newer.
 * A [Boson API key](https://docs.boson.ai/authentication).
-* Access to the Higgs Realtime API.
+* Access to the Higgs Realtime API, to use `BosonRealtimeLLMService`.
 * An existing Pipecat application with an audio transport.
 
 > **Note:** Keep the Boson API key on the server. Never embed it in a browser
@@ -37,7 +41,7 @@ you want to run the browser example or use Pipecat's WebRTC transport:
 uv add "pipecat-boson[webrtc]"
 ```
 
-To develop the package or run its included example:
+To develop the package or run its included examples:
 
 ```bash
 git clone https://github.com/boson-ai/pipecat-boson.git
@@ -54,6 +58,9 @@ uv add --editable ../pipecat-boson
 The package supports `pipecat-ai>=1.4.0,<1.18`. CI tests it against Pipecat 1.4.0, 1.7.0, 1.8.0, 1.12.0, 1.13.0, 1.15.0, 1.16.0 and the newest 1.17 release.
 
 ## Configure the connection
+
+The sections from here to [Use Higgs TTS](#use-higgs-tts) are about Higgs
+Realtime.
 
 Set the API key, WebSocket endpoint, and model ID in your server environment:
 
@@ -534,10 +541,105 @@ Optional session settings supported by Higgs Realtime:
 This Pipecat integration sends and receives 24 kHz PCM audio. Input audio at any
 other rate, such as Pipecat's default 16 kHz, is converted to 24 kHz before it is sent.
 
+## Use Higgs TTS
+
+`BosonTTSService` speaks an LLM's replies with Higgs TTS 3.1. It sends the text
+as the LLM writes it and plays the audio as it arrives, and it stops speaking
+when the user interrupts. It needs only your Boson API key:
+
+```python
+import os
+
+from pipecat_boson.tts import BosonTTSService
+
+tts = BosonTTSService(
+    api_key=os.environ["BOSON_API_KEY"],
+    settings=BosonTTSService.Settings(voice="becky"),
+)
+```
+
+Put it between the LLM and the transport's output:
+
+```python
+pipeline = Pipeline(
+    [
+        transport.input(),
+        stt,
+        user_aggregator,
+        llm,
+        tts,
+        transport.output(),
+        assistant_aggregator,
+    ]
+)
+```
+
+If the connection drops, the service reconnects on its own. The rest of the
+reply being spoken is lost.
+
+### Run the TTS example
+
+The example is a voice bot in the browser that uses OpenAI for speech-to-text
+and the LLM. Copy `.env.example` to `.env`, set `BOSON_API_KEY` and
+`OPENAI_API_KEY`, then start it:
+
+```bash
+uv run --extra webrtc \
+  python examples/pipecat_boson_tts_agent.py \
+    -t webrtc \
+    --host 127.0.0.1 \
+    --port 7860
+```
+
+Open `http://localhost:7860`, connect your microphone, and try talking over the
+bot.
+
+### Change the voice during a call
+
+Queue a settings update with the settings to change:
+
+```python
+from pipecat.frames.frames import TTSUpdateSettingsFrame
+
+await worker.queue_frame(TTSUpdateSettingsFrame(delta=BosonTTSService.Settings(voice="adam")))
+```
+
+Higgs TTS takes its settings only when a connection opens, so the service
+reconnects to apply them. It lets Higgs TTS finish the current reply first.
+
+### Supported Higgs TTS options
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `api_key` | Required | Boson API key sent as a Bearer token. |
+| `url` | `"wss://api.boson.ai/v1/audio/speech/live"` | Higgs TTS WebSocket endpoint. |
+| `text_aggregation_mode` | `TextAggregationMode.TOKEN` | `TOKEN` sends text as the LLM writes it, so speech starts sooner. `SENTENCE` waits for each full sentence. |
+| `settings` | See below | Settings that can change during a call. |
+
+Fields of `BosonTTSService.Settings`:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `model` | `"higgs-tts-3.1"` | Higgs TTS model ID. |
+| `voice` | Not set | [Voice preset or voice ID](https://docs.boson.ai/models/higgs-tts/voices). Some presets work only with `higgs-tts-3.1`. When omitted, the server default is used. |
+| `language` | Not set | Language of the text, such as `Language.EN` or `"en"`. When omitted, Higgs TTS works it out from the text. Leave it out if the text mixes languages. |
+| `extra` | `{}` | Any other field of the [`start` message](https://docs.boson.ai/api-reference/tts/speech-live), such as `{"normalize": False}`. |
+
+Some things to know:
+
+* Each running pipeline holds one connection open, and Boson
+  [limits how many](https://docs.boson.ai/models/higgs-tts/streaming#limits-and-billing)
+  an API key can have.
+* After an interruption, the conversation context can include text the user did
+  not hear, because the service does not use word timestamps yet.
+* On `pipecat-ai` 1.4 to 1.6, `TOKEN` mode splits the bot's transcript into
+  pieces of words. Use `SENTENCE` there if you show or store the transcript.
+
 ## Next steps
 
 * Learn about
-  [Higgs Realtime](https://docs.boson.ai/models/higgs-realtime/overview).
+  [Higgs Realtime](https://docs.boson.ai/models/higgs-realtime/overview) and
+  [Higgs TTS](https://docs.boson.ai/models/higgs-tts/overview).
 * Read the [Pipecat documentation](https://docs.pipecat.ai/).
 
 ## License
