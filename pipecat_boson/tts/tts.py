@@ -1,0 +1,286 @@
+# ruff: noqa: CPY001
+"""Higgs text-to-speech for Pipecat pipelines.
+
+Takes text frames and outputs 24 kHz audio frames, over one WebSocket to Boson.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from collections import deque
+from collections.abc import AsyncGenerator
+from typing import Any
+
+from loguru import logger
+from pipecat.frames.frames import (
+    CancelFrame,
+    EndFrame,
+    ErrorFrame,
+    Frame,
+    StartFrame,
+    TTSAudioRawFrame,
+    TTSStoppedFrame,
+)
+from pipecat.services.settings import TTSSettings
+from pipecat.services.tts_service import TextAggregationMode, WebsocketTTSService
+from pipecat.transcriptions.language import Language
+from pipecat.utils.tracing.service_decorators import traced_tts
+from websockets.asyncio.client import connect as websocket_connect
+from websockets.protocol import State
+
+
+SAMPLE_RATE = 24000  # Boson's audio is always 24 kHz.
+HEARTBEAT_SECS = 60  # Boson closes a connection that is idle for about 5 minutes.
+
+# Pipecat's language codes and the three-letter codes Boson takes instead.
+# fmt: off
+LANGUAGES = {
+    "af": "afr", "am": "amh", "ar": "ara", "as": "asm", "az": "aze", "ba": "bak", "be": "bel", "bg": "bul",
+    "bn": "ben", "bs": "bos", "ca": "cat", "cs": "ces", "cy": "cym", "da": "dan", "de": "deu", "el": "ell",
+    "en": "eng", "eo": "epo", "es": "spa", "et": "est", "eu": "eus", "fa": "fas", "ff": "ful", "fi": "fin",
+    "fil": "tgl", "fr": "fra", "ga": "gle", "gl": "glg", "gu": "guj", "ha": "hau", "he": "heb", "hi": "hin",
+    "hr": "hrv", "ht": "hat", "hu": "hun", "hy": "hye", "id": "ind", "ig": "ibo", "is": "isl", "it": "ita",
+    "ja": "jpn", "jv": "jav", "jw": "jav", "ka": "kat", "kk": "kaz", "km": "khm", "kn": "kan", "ko": "kor",
+    "ky": "kir", "la": "lat", "lb": "ltz", "lg": "lug", "ln": "lin", "lt": "lit", "lv": "lav", "mi": "mri",
+    "mk": "mkd", "ml": "mal", "mn": "mon", "mr": "mar", "ms": "msa", "mt": "mlt", "my": "mya", "nb": "nor",
+    "ne": "nep", "nl": "nld", "nn": "nor", "no": "nor", "ny": "nya", "oc": "oci", "pa": "pan", "pl": "pol",
+    "ps": "pus", "pt": "por", "ro": "ron", "ru": "rus", "sd": "snd", "sk": "slk", "sl": "slv", "sn": "sna",
+    "so": "som", "sq": "sqi", "sr": "srp", "sv": "swe", "sw": "swa", "ta": "tam", "te": "tel", "tg": "tgk",
+    "th": "tha", "tl": "tgl", "tr": "tur", "ug": "uig", "uk": "ukr", "ur": "urd", "uz": "uzb", "vi": "vie",
+    "wo": "wol", "xh": "xho", "yo": "yor", "zh": "cmn", "zu": "zul",
+}
+# fmt: on
+
+
+class BosonTTSService(WebsocketTTSService):
+    """Speaks text with Boson's Higgs TTS."""
+
+    Settings = TTSSettings
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        url: str = "wss://api.boson.ai/v1/audio/speech/live",
+        text_aggregation_mode: TextAggregationMode = TextAggregationMode.TOKEN,
+        settings: Settings | None = None,
+        **kwargs,
+    ):
+        default_settings = self.Settings(model="higgs-tts-3.1", voice=None, language=None)
+        if settings is not None:
+            default_settings.apply_update(settings)
+
+        super().__init__(
+            text_aggregation_mode=text_aggregation_mode,
+            # In token mode, Pipecat 1.4 would add the space after every token, splitting words.
+            append_trailing_space=text_aggregation_mode == TextAggregationMode.SENTENCE,
+            push_start_frame=True,
+            settings=default_settings,
+            **kwargs,
+        )
+
+        self._api_key = api_key
+        self._url = url
+        self._receive_task = None
+        # Replies Boson still owes us audio for, oldest first. Each is a Pipecat context ID.
+        self._replies: deque[str] = deque()
+        # The reply we are still sending text for.
+        self._open_reply: str | None = None
+        self._half_sample = b""
+        self._pending_cancels = 0
+        self._heartbeat_task = None
+
+    def can_generate_metrics(self) -> bool:
+        """Turn on Pipecat's latency and usage metrics."""
+        return True
+
+    async def start(self, frame: StartFrame):
+        """Connect to Boson when the pipeline starts."""
+        await super().start(frame)
+        await self._connect()
+
+    async def stop(self, frame: EndFrame):
+        """Disconnect once everything queued has been spoken."""
+        await super().stop(frame)
+        await self._disconnect()
+
+    async def cancel(self, frame: CancelFrame):
+        """Disconnect right away."""
+        await super().cancel(frame)
+        await self._disconnect()
+
+    async def _connect(self):
+        await super()._connect()
+
+        await self._connect_websocket()
+
+        if self._websocket and (self._receive_task is None or self._receive_task.done()):
+            self._receive_task = self.create_task(self._receive_task_handler(self._report_error))
+        if self._heartbeat_task is None:
+            self._heartbeat_task = self.create_task(self._send_heartbeats())
+
+    async def _disconnect(self):
+        await super()._disconnect()
+        if self._receive_task:
+            await self.cancel_task(self._receive_task)
+            self._receive_task = None
+        if self._heartbeat_task:
+            await self.cancel_task(self._heartbeat_task)
+            self._heartbeat_task = None
+        await self._disconnect_websocket()
+
+    async def _connect_websocket(self):
+        if self._websocket and self._websocket.state is State.OPEN:
+            return
+        try:
+            self._websocket = await websocket_connect(
+                self._url,
+                additional_headers={"Authorization": f"Bearer {self._api_key}"},
+                max_size=None,
+            )
+            self._replies.clear()
+            self._open_reply = None
+            self._half_sample = b""
+            self._pending_cancels = 0
+            await self._send("start", request=self._start_request())
+            await self._call_event_handler("on_connected")
+        except Exception as e:
+            self._websocket = None
+            await self.push_error_frame(ErrorFrame(error=f"{self} could not connect: {e}", exception=e))
+            await self._call_event_handler("on_connection_error", str(e))
+
+    async def _disconnect_websocket(self):
+        if not self._websocket:
+            return
+
+        await self.stop_all_metrics()
+        await self._websocket.close()
+        self._websocket = None
+        await self._call_event_handler("on_disconnected")
+
+    def _start_request(self) -> dict[str, Any]:
+        """Build the settings for Boson's ``start`` message, leaving out any that are ``None``."""
+        settings = self._settings
+        request = {"model": settings.model, "voice": settings.voice, "language": settings.language, **settings.extra}
+        return {key: value for key, value in request.items() if value is not None}
+
+    async def _send(self, message_type: str, **fields):
+        if not self._websocket:
+            raise ConnectionError("not connected to Boson")
+        await self._websocket.send(json.dumps({"type": message_type, **fields}))
+
+    async def _receive_messages(self):
+        if not self._websocket:
+            return
+        async for message in self._websocket:
+            await self._handle_event(json.loads(message))
+
+    async def _handle_event(self, event: dict[str, Any]):
+        event_type = event["type"]
+        if event_type == "error":
+            await self.push_error_frame(ErrorFrame(error=f"{self} {event['code']}: {event['message']}"))
+        elif event_type == "cancelled":
+            self._pending_cancels -= 1
+            self._half_sample = b""
+        elif self._pending_cancels or not self._replies:
+            return  # From an interrupted reply, or no reply is waiting for it.
+        elif event_type == "audio":
+            await self._handle_audio(base64.b64decode(event["data"]))
+        elif event_type == "flushed":
+            await self._finish_reply()
+
+    async def _handle_audio(self, audio: bytes):
+        # Each sample is 2 bytes. If the audio ends halfway through one, keep that byte for next time.
+        audio = self._half_sample + audio
+        end = len(audio) - len(audio) % 2
+        self._half_sample = audio[end:]
+
+        context_id = self._replies[0]
+        frame = TTSAudioRawFrame(audio[:end], SAMPLE_RATE, 1, context_id=context_id)
+        await self.append_to_audio_context(context_id, frame)
+
+    async def _finish_reply(self):
+        context_id = self._replies.popleft()
+        self._half_sample = b""
+        if context_id in self._replies:
+            return  # A TTSSpeakFrame cut into this reply, and the rest of it is still to come.
+        await self.append_to_audio_context(context_id, TTSStoppedFrame(context_id=context_id))
+        await self.remove_audio_context(context_id)
+
+    @traced_tts
+    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        try:
+            if context_id != self._open_reply:
+                await self._begin_reply(context_id)
+            await self._send("text", text=text)
+            await self.start_tts_usage_metrics(text)
+            yield None
+        except Exception as e:
+            yield ErrorFrame(error=f"{self} could not send text: {e}", exception=e)
+
+    async def _begin_reply(self, context_id: str):
+        # End the previous reply if it is still open: a TTSSpeakFrame can cut into an LLM reply.
+        await self.flush_audio()
+        # Pipecat reconnects by itself until it gives up. After that, each new reply tries again.
+        if self._receive_task is None or self._receive_task.done():
+            await self._connect()
+        # Pipecat gives up on a reply after 3 seconds without audio. Don't make this one wait behind it.
+        if self._replies and not self._is_waiting_for_audio():
+            await self._cancel_replies()
+        self._replies.append(context_id)
+        self._open_reply = context_id
+
+    def _is_waiting_for_audio(self) -> bool:
+        return any(self.audio_context_available(reply) for reply in self._replies)
+
+    async def flush_audio(self, context_id: str | None = None):
+        """Tell Boson the reply is complete."""
+        if self._open_reply is None:
+            return
+        self._open_reply = None
+        try:
+            await self._send("flush")
+        except Exception as e:
+            logger.error(f"{self} could not send flush: {e}")
+
+    async def on_audio_context_interrupted(self, context_id: str):
+        """Stop Boson's speech when the user interrupts"""
+        await self.stop_all_metrics()
+        if self._replies:
+            await self._cancel_replies()
+        await super().on_audio_context_interrupted(context_id)
+
+    async def _cancel_replies(self):
+        self._replies.clear()
+        self._open_reply = None
+        self._pending_cancels += 1
+        try:
+            await self._send("cancel")
+        except Exception as e:
+            logger.error(f"{self} could not send cancel: {e}")
+
+    async def _update_settings(self, delta: TTSSettings) -> dict[str, Any]:
+        """Change the model, voice or language by reconnecting, once Boson has finished speaking."""
+        changed = await super()._update_settings(delta)
+        if changed:
+            await self.flush_audio()
+            while self._is_waiting_for_audio():
+                await asyncio.sleep(0.05)
+            await self._disconnect()
+            await self._connect()
+        return changed
+
+    def language_to_service_language(self, language: Language) -> str | None:
+        """Convert Pipecat's language code, such as ``en-US``, to Boson's, such as ``eng``."""
+        code = language.split("-")[0]
+        return LANGUAGES.get(code, code)
+
+    async def _send_heartbeats(self):
+        while True:
+            await asyncio.sleep(HEARTBEAT_SECS)
+            try:
+                await self._send("text", text="")
+            except Exception as e:
+                logger.debug(f"{self} could not send heartbeat: {e}")
