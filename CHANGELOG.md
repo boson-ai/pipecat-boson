@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - `BosonTTSService`, in `pipecat_boson.tts`, speaks with Higgs TTS 3.1 in a pipeline that has its own speech-to-text and LLM services. It sends text to Higgs TTS as the LLM writes it, stops speaking when the user interrupts, and reconnects if the connection drops. On `pipecat-ai` 1.13 and later, the conversation context keeps only the words of an interrupted reply that the user heard. `examples/pipecat_boson_tts_agent.py` runs it in the browser.
+- `BosonHttpTTSService`, in `pipecat_boson.tts`, is `BosonTTSService` over HTTP. It makes one request per sentence instead of holding a WebSocket open for the whole call, so it does not count against the API key's limit on open WebSockets, but each sentence counts against its rate limit, and speech can start later. It takes the same settings, and the application's `aiohttp.ClientSession`.
 
 ### Removed
 

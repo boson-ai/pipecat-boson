@@ -3,14 +3,15 @@
 > Build low-latency voice agents with Higgs Realtime, Higgs TTS and
 > [Pipecat](https://docs.pipecat.ai/).
 
-The `pipecat-boson` package has two Pipecat services:
+The `pipecat-boson` package has Pipecat services for both:
 
 * **`BosonRealtimeLLMService`** exposes Higgs Realtime as a speech-to-speech
   `LLMService`. It receives live audio or text, manages the conversation, calls
   tools, and streams audio or text responses. A voice pipeline does not need
   separate STT, LLM, and TTS services.
 * **`BosonTTSService`** speaks with Higgs TTS, in a pipeline that has its own
-  STT and LLM services. See [Use Higgs TTS](#use-higgs-tts).
+  STT and LLM services. See [Use Higgs TTS](#use-higgs-tts). There is also an
+  [HTTP version](#use-higgs-tts-over-http).
 
 This integration is developed and maintained by [Boson AI](https://www.boson.ai/).
 
@@ -613,6 +614,37 @@ await worker.queue_frame(TTSUpdateSettingsFrame(delta=BosonTTSService.Settings(v
 Higgs TTS takes its settings only when a connection opens, so the service
 reconnects to apply them. It lets Higgs TTS finish the current reply first.
 
+### Use Higgs TTS over HTTP
+
+`BosonTTSService` keeps a WebSocket open for the whole call.
+`BosonHttpTTSService` makes an HTTP request for each sentence instead:
+
+```python
+import os
+
+import aiohttp
+
+from pipecat_boson.tts import BosonHttpTTSService
+
+async with aiohttp.ClientSession() as session:
+    tts = BosonHttpTTSService(
+        api_key=os.environ["BOSON_API_KEY"],
+        aiohttp_session=session,
+        settings=BosonHttpTTSService.Settings(voice="becky"),
+    )
+    # Build and run the pipeline here, while the session is open.
+```
+
+| | `BosonTTSService` | `BosonHttpTTSService` |
+| --- | --- | --- |
+| Starts speaking | At the first break in the LLM's text, such as a comma | At the end of the LLM's first sentence |
+| Holds a connection open | For the whole call | Only while generating speech |
+| Counts against your [rate limit](https://docs.boson.ai/models/higgs-tts/streaming#limits-and-billing) | Once, when it connects | Once per sentence |
+| Applies a new voice | By reconnecting, after the current reply | From the next sentence |
+
+Use `BosonTTSService` unless you have more calls at once than Boson allows open
+WebSockets.
+
 ### Supported Higgs TTS options
 
 | Parameter | Default | Description |
@@ -622,27 +654,38 @@ reconnects to apply them. It lets Higgs TTS finish the current reply first.
 | `text_aggregation_mode` | `TextAggregationMode.TOKEN` | `TOKEN` sends text as the LLM writes it, so speech starts sooner. `SENTENCE` waits for each full sentence. |
 | `settings` | See below | Settings that can change during a call. |
 
-Fields of `BosonTTSService.Settings`:
+`BosonHttpTTSService` takes `api_key`, `settings` and:
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `aiohttp_session` | Required | The `aiohttp.ClientSession` to make requests with. |
+| `url` | `"https://api.boson.ai/v1/audio/speech"` | Higgs TTS HTTP endpoint. |
+
+Fields of `Settings`, for both services:
 
 | Field | Default | Description |
 | --- | --- | --- |
 | `model` | `"higgs-tts-3.1"` | Higgs TTS model ID. |
 | `voice` | Not set | [Voice preset or voice ID](https://docs.boson.ai/models/higgs-tts/voices). Some presets work only with `higgs-tts-3.1`. When omitted, the server default is used. |
 | `language` | Not set | Language of the text, such as `Language.EN` or `"en"`. When omitted, Higgs TTS works it out from the text. Leave it out if the text mixes languages. |
-| `extra` | `{}` | Any other field of the [`start` message](https://docs.boson.ai/api-reference/tts/speech-live), such as `{"normalize": False}`. |
+| `extra` | `{}` | Any other field of the [request](https://docs.boson.ai/api-reference/audio/create-a-speech), such as `{"normalize": False}`. |
 
 Some things to know:
 
-* Each running pipeline holds one connection open, and Boson
+* Each pipeline running `BosonTTSService` holds one connection open, and Boson
   [limits how many](https://docs.boson.ai/models/higgs-tts/streaming#limits-and-billing)
   an API key can have.
-* Before `pipecat-ai` 1.13, the service does not track which words were spoken,
-  so after an interruption the conversation context can include text the user
-  did not hear.
+* Before `pipecat-ai` 1.13, the services do not track which words were spoken.
+  After an interruption, the conversation context can include text the user did
+  not hear.
+* With `BosonHttpTTSService`, a delivery
+  [tag](https://docs.boson.ai/models/higgs-tts/tags) such as
+  `<|emotion:elation|>` affects only the sentence it is in.
 * An interrupted reply in Chinese or Japanese is kept up to the end of the
   sentence being spoken, instead of the last word.
-* On `pipecat-ai` 1.4 to 1.6, `TOKEN` mode splits the bot's transcript into
-  pieces of words. Use `SENTENCE` there if you show or store the transcript.
+* On `pipecat-ai` 1.4 to 1.6, the `TOKEN` mode of `BosonTTSService` splits the
+  bot's transcript into pieces of words. Use `SENTENCE` there if you show or
+  store the transcript.
 
 ## Next steps
 
