@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import importlib.metadata
 import json
 import re
 from types import SimpleNamespace
@@ -33,6 +34,8 @@ from pipecat_boson.tts import BosonHttpTTSService
 
 # What every request asks for, besides its text.
 REQUEST = {"model": "higgs-tts-3.1", "response_format": "pcm", "stream": True, "timestamps": True}
+
+PIPECAT_VERSION = tuple(map(int, importlib.metadata.version("pipecat-ai").split(".")[:2]))
 
 needs_words = pytest.mark.skipif(not tts_module.REPORT_WORDS, reason="needs pipecat-ai 1.13")
 
@@ -446,7 +449,7 @@ async def test_times_words_from_where_pipecat_resumes_after_a_long_pause_by_the_
 
 @needs_words
 @pytest.mark.asyncio
-async def test_times_words_from_where_pipecat_resumes_after_a_long_pause_by_boson():
+async def test_times_words_after_a_long_pause_by_boson():
     resume = asyncio.Event()
 
     async def answer(response, number, text):
@@ -458,11 +461,17 @@ async def test_times_words_from_where_pipecat_resumes_after_a_long_pause_by_boso
 
     async with talking_to(FakeBoson(answer), stop_frame_timeout_s=0.5) as bot:
         await bot.say(llm_reply("One moment.", " Bye."))
-        await wait_until(lambda: bot.tts.reported and not bot.tts.get_audio_contexts())  # Pipecat stops waiting.
+        await wait_until(lambda: bot.tts.reported)
+        if PIPECAT_VERSION >= (1, 18):  # Pipecat waits for a request to finish.
+            await asyncio.sleep(1)
+            stops, times = 1, [0.1, 1.3, 2.1]
+        else:  # Pipecat stops waiting, and times the rest from where it resumes.
+            await wait_until(lambda: not bot.tts.get_audio_contexts())
+            stops, times = 2, [0.1, 0.3, 1.1]
         resume.set()
-        await wait_until(lambda: heard(bot).count("stop") == 2)
+        await wait_until(lambda: heard(bot).count("stop") == stops)
 
-        assert bot.tts.reported == [("One", 0.1), ("moment.", 0.3), ("Bye.", 1.1)]
+        assert bot.tts.reported == list(zip(["One", "moment.", "Bye."], times))
 
 
 @needs_words
