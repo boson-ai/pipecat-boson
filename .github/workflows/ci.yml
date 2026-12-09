@@ -58,7 +58,8 @@ jobs:
         #   1.12.0 = last version before the 1.13 API changes (see _compat.py)
         #   1.13.0 = first version with the 1.13 API changes
         #   1.16.0 = last version whose user aggregator consumes appends (see _compat.py)
-        pipecat-version: ["1.4.0", "1.7.0", "1.8.0", "1.12.0", "1.13.0", "1.15.0", "1.16.0"]
+        #   1.17.0 = last version that stops waiting for a slow HTTP TTS request
+        pipecat-version: ["1.4.0", "1.7.0", "1.8.0", "1.12.0", "1.13.0", "1.15.0", "1.16.0", "1.17.0"]
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7

@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.11.12,<4",
     "loguru>=0.7.3,<1",
-    "pipecat-ai>=1.4.0,<1.18",
+    "pipecat-ai>=1.4.0,<1.19",
     "websockets>=13.1",
 ]
 classifiers = [
@@ -30,7 +30,7 @@ Issues = "https://github.com/boson-ai/pipecat-boson/issues"
 
 [project.optional-dependencies]
 webrtc = [
-    "pipecat-ai[runner,webrtc]>=1.4.0,<1.18",
+    "pipecat-ai[runner,webrtc]>=1.4.0,<1.19",
     "python-dotenv>=1.0.0,<2",
 ]
 test = [
@@ -38,7 +38,7 @@ test = [
     "pytest-asyncio==1.2.0",
 ]
 dev = [
-    "pipecat-ai[runner,webrtc]>=1.4.0,<1.18",
+    "pipecat-ai[runner,webrtc]>=1.4.0,<1.19",
     "pytest==8.4.2",
     "pytest-asyncio==1.2.0",
     "python-dotenv>=1.0.0,<2",
