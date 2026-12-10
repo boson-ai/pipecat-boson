@@ -26,10 +26,6 @@ You need Python 3.11 or newer and a
 [Boson API key](https://docs.boson.ai/authentication). The package works with
 `pipecat-ai` 1.4 to 1.18.
 
-> **Note:** The Higgs TTS services are coming in version 0.3.0. To use them now,
-> install from GitHub:
-> `uv add "pipecat-boson[webrtc] @ git+https://github.com/boson-ai/pipecat-boson"`.
-
 ## Talk to Higgs Realtime
 
 Save this as `bot.py`:
