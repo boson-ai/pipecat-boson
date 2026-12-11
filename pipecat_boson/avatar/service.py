@@ -141,6 +141,30 @@ class DailyAvatarRoom:
         }
 
 
+def ignore_avatar_media(transport, identity: str = "boson-avatar") -> None:
+    """Keep a bot's Daily transport from hearing the avatar.
+
+    The avatar publishes the bot's speech as its microphone, and Pipecat's Daily transport subscribes to every
+    participant's microphone: without this the bot hears itself. Unsubscribes the avatar when it joins, and when the
+    bot joins a room the avatar is already in.
+    """
+
+    async def unsubscribe(participant):
+        if participant.get("info", {}).get("userId") == identity:
+            media = {"microphone": "unsubscribed", "camera": "unsubscribed"}
+            await transport.update_subscriptions(participant_settings={participant["id"]: {"media": media}})
+
+    async def on_joined(_transport, _data):
+        for participant in transport.participants().values():
+            await unsubscribe(participant)
+
+    async def on_participant_joined(_transport, participant):
+        await unsubscribe(participant)
+
+    transport.add_event_handler("on_joined", on_joined)
+    transport.add_event_handler("on_participant_joined", on_participant_joined)
+
+
 class BosonAvatarService(AvatarAudioOutput):
     """A Boson Avatar participant that speaks the bot's audio in the call.
 
@@ -196,6 +220,7 @@ class BosonAvatarService(AvatarAudioOutput):
         self._session_id: str | None = None
         self._closing = False
         self._ended_task: asyncio.Task | None = None
+        self._start_task: asyncio.Task | None = None
         self._register_event_handler("on_session_started")
 
     @property
@@ -203,7 +228,24 @@ class BosonAvatarService(AvatarAudioOutput):
         """Avatar session ID while the session is live."""
         return self._session_id
 
+    def start_session(self) -> None:
+        """Begin creating the avatar session now rather than on ``StartFrame``.
+
+        Call it before running the pipeline so the avatar joins the room while the bot's transport does;
+        ``StartFrame`` then waits for this start, and raises its error, instead of beginning another.
+        """
+        self._starting()
+
+    def _starting(self) -> asyncio.Task:
+        if self._start_task is None:
+            self._start_task = asyncio.get_running_loop().create_task(self._start())
+            self._start_task.add_done_callback(lambda task: task.cancelled() or task.exception())
+        return self._start_task
+
     async def _open(self) -> None:
+        await self._starting()
+
+    async def _start(self) -> None:
         if self._http is None:
             self._http = aiohttp.ClientSession()
         self._api = BosonAvatarAPI(api_url=self._api_url, api_key=self._api_key, session=self._http)
@@ -232,6 +274,9 @@ class BosonAvatarService(AvatarAudioOutput):
         if self._closing:
             return
         self._closing = True
+        if self._start_task is not None and not self._start_task.done():
+            self._start_task.cancel()
+            await asyncio.gather(self._start_task, return_exceptions=True)
         try:
             await self._playback.aclose()
             await self._socket.aclose()

@@ -50,7 +50,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.workers.runner import WorkerRunner
 
-from pipecat_boson.avatar import BosonAvatarService, DailyAvatarRoom
+from pipecat_boson.avatar import BosonAvatarService, DailyAvatarRoom, ignore_avatar_media
 from pipecat_boson.avatar.api import BosonAvatarError
 from pipecat_boson.realtime import BosonRealtimeLLMService
 
@@ -182,6 +182,8 @@ async def create_bot(
         if frame.exception is not None:
             bot.errors.append(frame.exception)
 
+    ignore_avatar_media(transport, AVATAR_ID)
+
     @transport.event_handler("on_participant_joined")
     async def on_participant_joined(_transport, participant):
         nonlocal viewer
@@ -241,6 +243,7 @@ async def run_one(http: aiohttp.ClientSession, args: argparse.Namespace) -> None
                 logger.info(f"Player URL written to {args.player_file}")
             else:
                 logger.info(f"Open the player: {url}")
+            bot.avatar.start_session()
             await bot.runner.run()
         finally:
             await page.cleanup()
@@ -294,6 +297,7 @@ async def serve(http: aiohttp.ClientSession, args: argparse.Namespace) -> None:
                 started.set_result(avatar_session_id)
 
         task = asyncio.create_task(run_bot(session_id, bot, room["name"]))
+        bot.avatar.start_session()  # the avatar joins the room while the bot's transport does
         tasks.add(task)
         task.add_done_callback(tasks.discard)
         await asyncio.wait({started, task}, timeout=AVATAR_START_TIMEOUT_S, return_when=asyncio.FIRST_COMPLETED)

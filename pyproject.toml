@@ -34,7 +34,7 @@ webrtc = [
     "python-dotenv>=1.0.0,<2",
 ]
 daily = [
-    "pipecat-ai[daily]>=1.4.0,<1.13",
+    "pipecat-ai[daily]>=1.4.0,<1.19",
     "python-dotenv>=1.0.0,<2",
 ]
 test = [

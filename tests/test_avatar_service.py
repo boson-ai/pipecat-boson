@@ -412,6 +412,36 @@ async def test_session_started_event_reports_the_session_id(avatar_api):
 
 
 @pytest.mark.asyncio
+async def test_session_started_before_start_frame_is_created_once(avatar_api):
+    avatar = make_avatar(avatar_api)
+    started = []
+
+    @avatar.event_handler("on_session_started")
+    async def on_session_started(service, session_id):
+        started.append(session_id)
+
+    avatar.start_session()
+    await avatar._open()  # what StartFrame does: waits for the early start instead of creating a second session
+    try:
+        await eventually(lambda: started)
+        assert started == ["s1"] and len(avatar_api.created) == 1
+    finally:
+        await avatar._close()
+    assert avatar_api.deleted == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_failed_early_start_fails_start_frame_too(avatar_api):
+    avatar_api.create_status = 503
+    avatar = make_avatar(avatar_api)
+    avatar.start_session()
+    with pytest.raises(BosonAvatarError):
+        await avatar._open()
+    await avatar._close()
+    assert len(avatar_api.created) == 1
+
+
+@pytest.mark.asyncio
 async def test_rejected_session_creation_raises_api_error(avatar_api):
     avatar_api.create_status = 503
     avatar = make_avatar(avatar_api)
@@ -448,6 +478,37 @@ async def test_avatar_ending_the_session_is_a_fatal_pipeline_error(avatar_api, m
     assert errors == [("Avatar session ended", True)]
     await avatar._close()
     assert avatar_api.deleted == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_bot_transport_does_not_hear_the_avatar():
+    from pipecat_boson.avatar import ignore_avatar_media
+
+    class Transport:
+        def __init__(self):
+            self.handlers, self.updates = {}, []
+
+        def add_event_handler(self, event, handler):
+            self.handlers.setdefault(event, []).append(handler)
+
+        def participants(self):
+            return {
+                "local": {"id": "bot", "info": {"userId": "pipecat-bot"}},
+                "a1": {"id": "a1", "info": {"userId": "boson-avatar"}},
+            }
+
+        async def update_subscriptions(self, participant_settings=None, profile_settings=None):
+            self.updates.append(participant_settings)
+
+    transport = Transport()
+    ignore_avatar_media(transport)
+    for handler in transport.handlers["on_joined"]:  # the avatar was in the room first
+        await handler(transport, {})
+    for participant in ({"id": "v1", "info": {"userId": "viewer"}}, {"id": "a2", "info": {"userId": "boson-avatar"}}):
+        for handler in transport.handlers["on_participant_joined"]:
+            await handler(transport, participant)
+    media = {"media": {"microphone": "unsubscribed", "camera": "unsubscribed"}}
+    assert transport.updates == [{"a1": media}, {"a2": media}]
 
 
 def test_width_and_height_go_together():
