@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Add `pipecat_boson.avatar.BosonAvatarService`, which renders the bot's speech as a Boson Avatar participant in a Daily room, with an example and browser page. `start_session()` lets the avatar join while the bot's transport does.
+- Add `pipecat_boson.avatar.ignore_avatar_media`, which keeps a bot's Daily transport from subscribing to the avatar's microphone and camera, so the bot never hears its own speech.
+- Add the `audio_playback` option to `BosonRealtimeLLMService`. An interrupted reply is truncated at the player's reported playback position, which stays correct when playback outlasts generation.
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed
