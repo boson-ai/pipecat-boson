@@ -502,13 +502,21 @@ async def test_bot_transport_does_not_hear_the_avatar():
 
     transport = Transport()
     ignore_avatar_media(transport)
-    for handler in transport.handlers["on_joined"]:  # the avatar was in the room first
-        await handler(transport, {})
-    for participant in ({"id": "v1", "info": {"userId": "viewer"}}, {"id": "a2", "info": {"userId": "boson-avatar"}}):
-        for handler in transport.handlers["on_participant_joined"]:
-            await handler(transport, participant)
+
+    async def emit(event, *args):
+        for handler in transport.handlers[event]:
+            await handler(transport, *args)
+
+    avatar = {"id": "a1", "info": {"userId": "boson-avatar"}}
+    await emit("on_joined", {})  # the avatar was in the room first
+    await emit("on_participant_joined", {"id": "v1", "info": {"userId": "viewer"}})
+    await emit("on_participant_joined", {"id": "a2", "info": {"userId": "boson-avatar"}})
+    resubscribed = {"microphone": {"subscribed": "subscribed"}, "camera": {"subscribed": "unsubscribed"}}
+    await emit("on_participant_updated", {**avatar, "media": resubscribed})
+    off = {"microphone": {"subscribed": "unsubscribed"}, "camera": {"subscribed": "unsubscribed"}}
+    await emit("on_participant_updated", {**avatar, "media": off})
     media = {"media": {"microphone": "unsubscribed", "camera": "unsubscribed"}}
-    assert transport.updates == [{"a1": media}, {"a2": media}]
+    assert transport.updates == [{"a1": media}, {"a2": media}, {"a1": media}]
 
 
 def test_width_and_height_go_together():

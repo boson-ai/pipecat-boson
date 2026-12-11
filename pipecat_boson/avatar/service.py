@@ -145,24 +145,29 @@ def ignore_avatar_media(transport, identity: str = "boson-avatar") -> None:
     """Keep a bot's Daily transport from hearing the avatar.
 
     The avatar publishes the bot's speech as its microphone, and Pipecat's Daily transport subscribes to every
-    participant's microphone: without this the bot hears itself. Unsubscribes the avatar when it joins, and when the
-    bot joins a room the avatar is already in.
+    participant's microphone: without this the bot hears itself. Pipecat subscribes a participant who joined before
+    the pipeline started only once it starts, after the join events, so the avatar is unsubscribed again whenever an
+    update shows it subscribed.
     """
 
     async def unsubscribe(participant):
-        if participant.get("info", {}).get("userId") == identity:
-            media = {"microphone": "unsubscribed", "camera": "unsubscribed"}
-            await transport.update_subscriptions(participant_settings={participant["id"]: {"media": media}})
+        media = participant.get("media") or {}
+        if participant.get("info", {}).get("userId") == identity and any(
+            (media.get(kind) or {}).get("subscribed") != "unsubscribed" for kind in ("microphone", "camera")
+        ):
+            off = {"microphone": "unsubscribed", "camera": "unsubscribed"}
+            await transport.update_subscriptions(participant_settings={participant["id"]: {"media": off}})
 
     async def on_joined(_transport, _data):
         for participant in transport.participants().values():
             await unsubscribe(participant)
 
-    async def on_participant_joined(_transport, participant):
+    async def on_participant(_transport, participant):
         await unsubscribe(participant)
 
     transport.add_event_handler("on_joined", on_joined)
-    transport.add_event_handler("on_participant_joined", on_participant_joined)
+    transport.add_event_handler("on_participant_joined", on_participant)
+    transport.add_event_handler("on_participant_updated", on_participant)
 
 
 class BosonAvatarService(AvatarAudioOutput):
