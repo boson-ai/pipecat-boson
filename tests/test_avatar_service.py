@@ -265,6 +265,7 @@ def make_avatar(api: FakeAvatarAPI, **kwargs) -> BosonAvatarService:
         api_key="avatar-key",
         avatar_id="local",
         room=DailyAvatarRoom(url="https://example.daily.co/room", token="avatar-room-token"),
+        transport=None,
         width=448,
         height=768,
         **kwargs,
@@ -482,8 +483,6 @@ async def test_avatar_ending_the_session_is_a_fatal_pipeline_error(avatar_api, m
 
 @pytest.mark.asyncio
 async def test_bot_transport_does_not_hear_the_avatar():
-    from pipecat_boson.avatar import ignore_avatar_media
-
     class Transport:
         def __init__(self):
             self.handlers, self.updates = {}, []
@@ -494,23 +493,29 @@ async def test_bot_transport_does_not_hear_the_avatar():
         def participants(self):
             return {
                 "local": {"id": "bot", "info": {"userId": "pipecat-bot"}},
-                "a1": {"id": "a1", "info": {"userId": "boson-avatar"}},
+                "a1": {"id": "a1", "info": {"userId": "avatar-7"}},
             }
 
         async def update_subscriptions(self, participant_settings=None, profile_settings=None):
             self.updates.append(participant_settings)
 
     transport = Transport()
-    ignore_avatar_media(transport)
+    BosonAvatarService(
+        api_url="http://localhost",
+        api_key="key",
+        avatar_id="local",
+        room=DailyAvatarRoom(url="https://example.daily.co/room", token="token", identity="avatar-7"),
+        transport=transport,
+    )
 
     async def emit(event, *args):
         for handler in transport.handlers[event]:
             await handler(transport, *args)
 
-    avatar = {"id": "a1", "info": {"userId": "boson-avatar"}}
+    avatar = {"id": "a1", "info": {"userId": "avatar-7"}}
     await emit("on_joined", {})  # the avatar was in the room first
     await emit("on_participant_joined", {"id": "v1", "info": {"userId": "viewer"}})
-    await emit("on_participant_joined", {"id": "a2", "info": {"userId": "boson-avatar"}})
+    await emit("on_participant_joined", {"id": "a2", "info": {"userId": "avatar-7"}})
     resubscribed = {"microphone": {"subscribed": "subscribed"}, "camera": {"subscribed": "unsubscribed"}}
     await emit("on_participant_updated", {**avatar, "media": resubscribed})
     off = {"microphone": {"subscribed": "unsubscribed"}, "camera": {"subscribed": "unsubscribed"}}
@@ -526,5 +531,6 @@ def test_width_and_height_go_together():
             api_key="key",
             avatar_id="local",
             room=DailyAvatarRoom(url="https://example.daily.co/room", token="token"),
+            transport=None,
             width=448,
         )

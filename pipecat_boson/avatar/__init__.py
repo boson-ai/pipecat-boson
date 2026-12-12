@@ -11,10 +11,9 @@ if TYPE_CHECKING:
     from .service import AvatarAudioOutput as AvatarAudioOutput
     from .service import BosonAvatarService as BosonAvatarService
     from .service import DailyAvatarRoom as DailyAvatarRoom
-    from .service import ignore_avatar_media as ignore_avatar_media
 
 
-__all__ = ["AvatarAudioOutput", "AvatarPlayback", "BosonAvatarService", "DailyAvatarRoom", "ignore_avatar_media"]
+__all__ = ["AvatarAudioOutput", "AvatarPlayback", "BosonAvatarService", "DailyAvatarRoom"]
 
 
 def __getattr__(name: str):
@@ -22,7 +21,7 @@ def __getattr__(name: str):
         from .playback import AvatarPlayback
 
         return AvatarPlayback
-    if name in {"AvatarAudioOutput", "BosonAvatarService", "DailyAvatarRoom", "ignore_avatar_media"}:
+    if name in {"AvatarAudioOutput", "BosonAvatarService", "DailyAvatarRoom"}:
         from . import service
 
         return getattr(service, name)

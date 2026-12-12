@@ -147,20 +147,12 @@ covers these, using HTTP, and the other options.
 
 `BosonAvatarService` renders the bot's speech as a talking avatar. The avatar
 joins your Daily room as its own participant and publishes the reply as its
-microphone and camera, in sync, so the bot must not publish the audio as well,
-and must not listen to the avatar: `ignore_avatar_media` unsubscribes the bot's
-transport from it.
+microphone and camera, in sync, so the bot must not publish the audio as well.
+Pass the bot's transport too: the service keeps it from subscribing to the
+avatar, so the bot does not hear its own speech.
 
 ```python
-from pipecat_boson.avatar import BosonAvatarService, DailyAvatarRoom, ignore_avatar_media
-
-avatar = BosonAvatarService(
-    api_url=os.environ["BOSON_AVATAR_API_URL"],
-    api_key=os.environ["BOSON_API_KEY"],
-    avatar_id=os.environ["BOSON_AVATAR_ID"],
-    room=DailyAvatarRoom(url=room_url, token=avatar_token, identity="boson-avatar"),
-)
-llm = BosonRealtimeLLMService(..., audio_playback=avatar)
+from pipecat_boson.avatar import BosonAvatarService, DailyAvatarRoom
 
 transport = DailyTransport(
     room_url,
@@ -173,7 +165,14 @@ transport = DailyTransport(
         camera_out_enabled=False,
     ),
 )
-ignore_avatar_media(transport, "boson-avatar")
+avatar = BosonAvatarService(
+    api_url=os.environ["BOSON_AVATAR_API_URL"],
+    api_key=os.environ["BOSON_API_KEY"],
+    avatar_id=os.environ["BOSON_AVATAR_ID"],
+    room=DailyAvatarRoom(url=room_url, token=avatar_token, identity="boson-avatar"),
+    transport=transport,
+)
+llm = BosonRealtimeLLMService(..., audio_playback=avatar)
 pipeline = Pipeline(
     [transport.input(), user_aggregator, llm, avatar, transport.output(), assistant_aggregator]
 )

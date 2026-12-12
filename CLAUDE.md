@@ -285,7 +285,8 @@ but the words.
   resource for every room provider via `transport.type`) and the per-session
   audio WebSocket channel. The module docstring is the wire reference.
 - **`service.py`** — `AvatarAudioOutput` (frame handling over any channel) and
-  `BosonAvatarService` (adds the Daily session lifecycle).
+  `BosonAvatarService` (adds the Daily session lifecycle, and keeps the bot's
+  transport unsubscribed from the avatar).
 
 `BosonRealtimeLLMService(audio_playback=...)` is the only coupling: the service
 reports each generated audio frame's response/item identity through

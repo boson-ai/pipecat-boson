@@ -50,7 +50,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.workers.runner import WorkerRunner
 
-from pipecat_boson.avatar import BosonAvatarService, DailyAvatarRoom, ignore_avatar_media
+from pipecat_boson.avatar import BosonAvatarService, DailyAvatarRoom
 from pipecat_boson.avatar.api import BosonAvatarError
 from pipecat_boson.realtime import BosonRealtimeLLMService
 
@@ -145,6 +145,7 @@ async def create_bot(
         api_key=os.getenv("BOSON_AVATAR_API_KEY") or os.environ["BOSON_API_KEY"],
         avatar_id=avatar_id,
         room=DailyAvatarRoom(url=room_url, token=avatar_token, identity=AVATAR_ID),
+        transport=transport,
         width=width,
         height=height,
         aiohttp_session=http,
@@ -181,8 +182,6 @@ async def create_bot(
     async def on_pipeline_error(_worker, frame):
         if frame.exception is not None:
             bot.errors.append(frame.exception)
-
-    ignore_avatar_media(transport, AVATAR_ID)
 
     @transport.event_handler("on_participant_joined")
     async def on_participant_joined(_transport, participant):

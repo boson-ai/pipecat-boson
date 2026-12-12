@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import aiohttp
 from loguru import logger
@@ -24,6 +25,10 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from .api import AvatarAudioSocket, BosonAvatarAPI, BosonAvatarError
 from .playback import SAMPLE_RATE, AvatarPlayback
+
+
+if TYPE_CHECKING:
+    from pipecat.transports.daily.transport import DailyTransport
 
 
 _REPLY_METADATA_KEY = "boson_avatar_reply"
@@ -141,7 +146,7 @@ class DailyAvatarRoom:
         }
 
 
-def ignore_avatar_media(transport, identity: str = "boson-avatar") -> None:
+def _ignore_avatar_media(transport: DailyTransport, identity: str) -> None:
     """Keep a bot's Daily transport from hearing the avatar.
 
     The avatar publishes the bot's speech as its microphone, and Pipecat's Daily transport subscribes to every
@@ -177,6 +182,10 @@ class BosonAvatarService(AvatarAudioOutput):
     session's audio channel, then emits ``on_session_started(service,
     session_id)``. ``EndFrame`` or ``CancelFrame`` ends the session. If the
     avatar ends the session first, the processor pushes a fatal error.
+
+    The avatar publishes the bot's speech as its microphone and camera. The
+    service keeps the bot's ``transport`` in the room from subscribing to them,
+    so the bot never hears its own speech.
     """
 
     def __init__(
@@ -186,6 +195,7 @@ class BosonAvatarService(AvatarAudioOutput):
         api_key: str,
         avatar_id: str,
         room: DailyAvatarRoom,
+        transport: DailyTransport | None,
         width: int | None = None,
         height: int | None = None,
         max_duration_seconds: int | None = None,
@@ -200,6 +210,7 @@ class BosonAvatarService(AvatarAudioOutput):
             api_key: Bearer key for the Avatar session API.
             avatar_id: Avatar to render.
             room: Room the avatar joins.
+            transport: The bot's ``DailyTransport`` in ``room``; ``None`` if the bot is not in the room.
             width: Optional output width; requires ``height``.
             height: Optional output height; requires ``width``.
             max_duration_seconds: Optional upper bound for the session.
@@ -227,6 +238,8 @@ class BosonAvatarService(AvatarAudioOutput):
         self._ended_task: asyncio.Task | None = None
         self._start_task: asyncio.Task | None = None
         self._register_event_handler("on_session_started")
+        if transport is not None:
+            _ignore_avatar_media(transport, room.identity)
 
     @property
     def session_id(self) -> str | None:
