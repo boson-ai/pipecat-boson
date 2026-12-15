@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- The `on_idle_timeout` event handler of `BosonRealtimeLLMService`, called with the ID of the empty user item, as in Pipecat's xAI realtime service. With `idle_timeout_ms` in `turn_detection`, Higgs Realtime speaks first when the caller stays quiet after a reply, and the handler tells the application it did. The event used to be logged as unsupported. `docs/realtime.md` describes the option, under "Re-engage a quiet caller".
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed

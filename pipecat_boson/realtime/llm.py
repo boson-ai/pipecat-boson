@@ -134,6 +134,7 @@ _BOSON_SERVER_EVENT_HANDLERS = {
     "response.output_audio.delta": "_handle_evt_audio_delta",
     "input_audio_buffer.speech_started": "_handle_evt_speech_started",
     "input_audio_buffer.speech_stopped": "_handle_evt_speech_stopped",
+    "input_audio_buffer.timeout_triggered": "_handle_evt_timeout_triggered",
     "conversation.item.input_audio_transcription.delta": "_handle_evt_input_audio_transcription_delta",
     "conversation.item.input_audio_transcription.completed": "handle_evt_input_audio_transcription_completed",
     "conversation.item.input_audio_transcription.failed": "_handle_evt_input_audio_transcription_failed",
@@ -310,6 +311,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
 
         self._register_event_handler("on_session_created", sync=True)
         self._register_event_handler("on_session_terminated")
+        self._register_event_handler("on_idle_timeout")
 
         self._boson_model = model
         self._boson_voice = voice
@@ -1075,6 +1077,15 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         await self._truncate_current_audio_response()
         await self.broadcast_frame(UserStartedSpeakingFrame)
         await self.broadcast_interruption()
+
+    async def _handle_evt_timeout_triggered(self, evt):
+        # idle_timeout_ms passed in silence: Boson adds an empty user item and starts a reply, as after speech_stopped.
+        # The handler is named and called as in Pipecat's xAI realtime service, which gets the same event.
+        item_id = getattr(evt, "item_id", None)
+        logger.debug(f"Boson realtime API idle timeout: re-engaging the caller (item {item_id})")
+        await self.start_ttfb_metrics()
+        await self.start_processing_metrics()
+        await self._call_event_handler("on_idle_timeout", item_id)
 
     async def _handle_evt_conversation_item_added(self, evt) -> None:
         item = evt.item

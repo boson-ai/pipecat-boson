@@ -315,6 +315,42 @@ llm = BosonRealtimeLLMService(
 )
 ```
 
+### Re-engage a quiet caller
+
+Add `idle_timeout_ms` to `turn_detection` to have Higgs Realtime speak first
+when the caller goes quiet. Once a reply's audio has finished and the caller has
+said nothing for that long, the server adds an empty user turn and starts a
+reply:
+
+```python
+llm = BosonRealtimeLLMService(
+    url=os.environ["BOSON_REALTIME_URL"],
+    api_key=os.environ["BOSON_API_KEY"],
+    instructions="... If the caller goes quiet, ask whether they are still there.",
+    turn_detection={"type": "server_vad", "idle_timeout_ms": 8000},
+)
+
+@llm.event_handler("on_idle_timeout")
+async def on_idle_timeout(service, item_id):
+    print("The caller is quiet; Higgs Realtime is re-engaging them")
+```
+
+- It is off by default and takes 5000 to 30000 ms. Any other value ends the
+  session. It works with `server_vad` and `semantic_vad`.
+- The empty turn gives the model nothing new to answer, so what it says comes
+  from `instructions`. Each re-engagement is a reply and is billed as one.
+- The timer starts again after every reply, so a caller who stays quiet is
+  prompted after each one, until Higgs Realtime closes the session after 300
+  seconds without caller speech. That close is a different event:
+  `on_session_terminated` reports it as `session.idle_timeout` (see
+  [Handle session events](#handle-session-events)).
+- It needs audio output. A text-only session never re-engages.
+- Set it when you construct the service: the service keeps turn detection fixed
+  once the session starts.
+- Don't combine it with Pipecat's
+  [user idle detection](https://docs.pipecat.ai/pipecat/fundamentals/detecting-user-idle),
+  or the caller is prompted twice.
+
 ## Turn reasoning on or off
 
 `higgs-realtime-1.5` thinks before it answers. Pass `reasoning_effort="off"` to
