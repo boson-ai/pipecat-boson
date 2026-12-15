@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- When the caller speaks before the bot, the bot no longer answers the first turn twice. Higgs Realtime answers the caller by itself, but the service took the first context from Pipecat for the start of a new call: it sent the conversation again and asked for another reply, so the caller heard the answer stop and start over. This happened with user transcripts on, and when the application asked for a greeting after the caller had already said hello. The service now sends only what Higgs Realtime has not heard, such as messages the application put in the context before the call, and asks for no second reply. A greeting requested after the caller's first turn is dropped, since the bot is already answering.
+- With `turn_detection=False`, a caller who speaks first now gets a reply. The service raised `AttributeError: 'NoneType' object has no attribute 'get_messages'` before it asked for one, and the bot stayed silent.
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed

@@ -132,6 +132,17 @@ logged as expected rather than surfaced as an error frame. The service never
 reconnects on its own, following Pipecat's OpenAI realtime service; an app
 recovers from a dropped connection with `reset_conversation()` (`docs/realtime.md`).
 
+### When the caller speaks first
+
+Pipecat's `_handle_context` takes the first context for the start of a conversation: it sends
+everything and asks for a reply. That is right for a greeting, but once the caller has taken a
+turn (`_boson_caller_has_spoken`), that turn is already being answered. `_handle_context` then
+asks for no reply, and sends only what `_boson_has_heard` does not find in `_boson_heard`, such as
+messages the application loaded before the call. Do not send the rest again: live, Boson answered
+the repeated question a second time with its next reply (10 of 10 typed messages). A typed message
+that comes before the first context is sent on its own, since it may need a reply. With local turn
+detection the service asks for the reply itself, so it must not need a context to do so.
+
 ### Boson-vs-OpenAI wire quirks handled here
 
 - Model is sent only in `session.update`, never as a `?model=` query param

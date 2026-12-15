@@ -336,6 +336,9 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_cancelled_response_client_event_ids: set[str] = set()
         self._boson_runtime_tools: Any = UNSET
         self._boson_pending_message_appends: list[LLMMessagesAppendFrame] = []
+        self._boson_caller_has_spoken = False
+        # (role, text) of what was said and typed in this session, and ("tool", call_id) of its tool calls.
+        self._boson_heard: deque[tuple[str, str]] = deque(maxlen=_BOSON_TRANSCRIPTION_DEDUP_CACHE_SIZE)
         self._boson_completed_transcripts: dict[str, str] = {}
         self._boson_completed_transcription_item_id_order: deque[str] = deque()
         # None until the first context is seen. Tracks messages already handled
@@ -621,6 +624,8 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_cancelled_response_client_event_ids.clear()
         self._boson_completed_transcripts.clear()
         self._boson_completed_transcription_item_id_order.clear()
+        self._boson_caller_has_spoken = False
+        self._boson_heard.clear()
         await self._close_active_response_frames()
         await self.stop_all_metrics()
         if websocket is not None:
@@ -657,18 +662,22 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         self._boson_pending_response_client_event_ids.add(event_id)
         await self.send_client_event({"event_id": event_id, "type": "response.create", "response": response})
 
-    async def _setup_conversation_if_needed(self) -> None:
+    async def _setup_conversation_if_needed(self, context: LLMContext | None = None) -> None:
         if not self._api_session_ready or not self._llm_needs_conversation_setup:
+            return
+        context = context or self._context
+        if context is None:
+            # The caller spoke first, with local turn detection: there is nothing to send yet.
             return
 
         adapter = self.get_llm_adapter()
 
         logger.debug(
             "Setting up conversation on Boson Realtime LLM service with initial messages: "
-            f"{adapter.get_messages_for_logging(self._context)}"
+            f"{adapter.get_messages_for_logging(context)}"
         )
 
-        llm_invocation_params = await resolved(adapter.get_llm_invocation_params(self._context))
+        llm_invocation_params = await resolved(adapter.get_llm_invocation_params(context))
         messages = llm_invocation_params["messages"]
         for item in messages:
             evt = events.ConversationItemCreateEvent(item=item)
@@ -840,6 +849,20 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         # matching — that path cancelled in-progress spoken/tool replies (#11).
         if self._context is not None:
             self._warn_if_unrelayed_user_append(context)
+        elif self._boson_caller_has_spoken:
+            # The caller's turn is already being answered: send only what Boson has not heard, and ask for no reply.
+            # Pipecat asks for one only while it has no context.
+            self._context = context
+            heard = {id(message): message for message in context.get_messages() if self._boson_has_heard(message)}
+            unheard = [message for message in context.get_messages() if id(message) not in heard]
+            # Anything after what was heard came with the context alone, and gets no reply.
+            self._boson_known_messages = heard or None
+            self._warn_if_unrelayed_user_append(context)
+            for message in unheard:
+                if isinstance(message, dict) and message.get("role") == "tool":
+                    # A result the app loaded is history; Boson is not waiting for it.
+                    self._completed_tool_calls.add(message["tool_call_id"])
+            await self._setup_conversation_if_needed(LLMContext(unheard))
         else:
             self._remember_context_messages(context)
 
@@ -848,20 +871,41 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         else:
             await super()._handle_context(context)
 
+    def _boson_has_heard(self, message: Any) -> bool:
+        """Whether a context message was said, typed or called in this session, so that Boson has it already."""
+
+        if not isinstance(message, dict):
+            return False
+        role = message.get("role")
+        call_ids = [call["id"] for call in message.get("tool_calls") or []]
+        if role == "tool":
+            call_ids = [message["tool_call_id"]]
+        if call_ids:
+            return all(("tool", call_id) in self._boson_heard for call_id in call_ids)
+        # Part of the speech is enough: the context joins turns, and keeps only what was heard of a reply.
+        text = _normalize_message_text(message.get("content")).replace(" ", "")
+        heard = "".join(part for speaker, part in self._boson_heard if speaker == role)
+        return bool(text) and text in "".join(heard.split())
+
     async def _handle_append_intent(self, frame: BosonMessagesAppendIntent | LLMMessagesAppendFrame) -> None:
         """Send an append the aggregators add to the context: relayed, or passed on by pipecat-ai 1.17."""
 
         if self._context is None:
-            # Aggregator will add these messages and push the first context.
-            # Queueing them in pending would duplicate them on setup.
-            return
+            if not self._boson_caller_has_spoken:
+                # Aggregator will add these messages and push the first context.
+                # Queueing them in pending would duplicate them on setup.
+                return
+            # That context will get no reply, so send them now.
+            for message in frame.messages:
+                if isinstance(message, dict):
+                    self._boson_heard.append((message.get("role"), _normalize_message_text(message.get("content"))))
 
         self._mark_messages_known(frame.messages)
 
         if frame.run_llm:
             await self._cancel_active_response()
 
-        if self._llm_needs_conversation_setup:
+        if self._context is not None and self._llm_needs_conversation_setup:
             await self._setup_conversation_if_needed()
             # The aggregator may add these to the context only after this, so the setup left them out.
             in_context = {id(message) for message in self._context.get_messages()}
@@ -1098,6 +1142,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
 
         if self._is_turn_detection_disabled():
             await self.send_client_event(events.InputAudioBufferCommitEvent())
+            self._boson_caller_has_spoken = True
             # Pipecat sends a bare response.create; ours is tagged and tracked, so an interruption can cancel it.
             await self._create_response()
 
@@ -1156,6 +1201,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
             return
         if transcript:
             self._boson_server_user_transcripts.append(transcript)
+            self._boson_heard.append(("user", transcript))
         await super().handle_evt_input_audio_transcription_completed(evt)
 
     async def _handle_evt_speech_stopped(self, evt) -> None:
@@ -1167,6 +1213,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         transcript now opens the caller's turn first; the final transcript then
         fills it in.
         """
+        self._boson_caller_has_spoken = True
         await super()._handle_evt_speech_stopped(evt)
         if self.user_transcription_enabled:
             await self.push_frame(InterimTranscriptionFrame("", "", time_now_iso8601()), FrameDirection.UPSTREAM)
@@ -1283,6 +1330,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
     async def _handle_evt_text_delta(self, evt):
         if self._is_stale_response_event(evt):
             return
+        self._boson_heard.append(("assistant", evt.delta))
         await super()._handle_evt_text_delta(evt)
 
     async def _push_output_transcript_text_frames(self, text: str):
@@ -1314,6 +1362,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
     async def _handle_evt_audio_transcript_delta(self, evt):
         if self._is_stale_response_event(evt):
             return
+        self._boson_heard.append(("assistant", evt.delta))
         await super()._handle_evt_audio_transcript_delta(evt)
 
     async def _handle_evt_response_done(self, evt):
@@ -1411,6 +1460,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
         if getattr(item, "type", None) != "function_call":
             return
         call_id = getattr(item, "call_id", None)
+        self._boson_heard.append(("tool", call_id))
         if getattr(item, "executor", None) == "server" or call_id in self._boson_server_call_ids:
             if call_id and call_id not in self._boson_server_call_ids:
                 self._boson_server_call_ids.append(call_id)
