@@ -5,6 +5,10 @@ as the LLM writes it and plays the audio as it arrives. When the user
 interrupts, it stops speaking, and the conversation context keeps only the words
 the user heard.
 
+Higgs TTS 3.1 speaks 197 languages. Boson's
+[launch post](https://www.boson.ai/blog/higgs-tts-3-1) shows how it compares
+with other text-to-speech services.
+
 To install the package or run the example, see the [README](../README.md).
 
 * [Add the service to a Pipecat pipeline](#add-the-service-to-a-pipecat-pipeline)
