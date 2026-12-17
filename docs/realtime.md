@@ -320,6 +320,9 @@ llm = BosonRealtimeLLMService(
 
 ### Re-engage a quiet caller
 
+> **Not available yet.** Higgs Realtime does not accept `idle_timeout_ms` so far,
+> and setting it ends the session.
+
 Add `idle_timeout_ms` to `turn_detection` to have Higgs Realtime speak first
 when the caller goes quiet. Once a reply's audio has finished and the caller has
 said nothing for that long, the server adds an empty user turn and starts a
