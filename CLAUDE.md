@@ -150,9 +150,13 @@ detection the service asks for the reply itself, so it must not need a context t
 - `response.create` payloads: `output_modalities` is rewritten to `modalities`
   by `normalize_response_create_payload` (`config.py`) before send.
 - Turn detection is fixed once the session starts: Boson answers any later change
-  except `create_response` / `interrupt_response` with a 400. While connected,
-  `_sync_boson_settings_from_pipecat` ignores turn-detection changes with a warning
-  (the two flags have no effect yet).
+  except `create_response`, `interrupt_response` and `idle_timeout_ms` with a 400. While
+  connected, `_sync_boson_settings_from_pipecat` ignores turn-detection changes with a
+  warning, those three included (the two flags have no effect yet).
+- With `idle_timeout_ms`, Boson re-engages a quiet caller: `input_audio_buffer.timeout_triggered`,
+  an empty user item, then a reply it creates itself, which the service handles like a
+  server-VAD reply: the TTFB and processing metrics start, as on `speech_stopped`. The event goes
+  to `on_idle_timeout(service, item_id)`, named and called as in Pipecat's xAI realtime service.
 - The model is fixed once the session starts too: Boson answers a later change with a
   400 (`model cannot be changed after session start`) and keeps the session. Pipecat
   stores a model from `model` or `session_properties.model`, and `_current_model` reads

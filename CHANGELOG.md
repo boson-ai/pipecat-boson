@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- The `on_idle_timeout` event handler of `BosonRealtimeLLMService`, called with the ID of the empty user item, as in Pipecat's xAI realtime service. With `idle_timeout_ms` in `turn_detection`, Higgs Realtime speaks first when the caller stays quiet after a reply, and the handler tells the application it did. The event used to be logged as unsupported. `docs/realtime.md` describes the option, under "Re-engage a quiet caller".
+
 ### Fixed
 
 - When the caller speaks before the bot, the bot no longer answers the first turn twice. Higgs Realtime answers the caller by itself, but the service took the first context from Pipecat for the start of a new call: it sent the conversation again and asked for another reply, so the caller heard the answer stop and start over. This happened with user transcripts on, and when the application asked for a greeting after the caller had already said hello. The service now sends only what Higgs Realtime has not heard, such as messages the application put in the context before the call, and asks for no second reply. A greeting requested after the caller's first turn is dropped, since the bot is already answering.
