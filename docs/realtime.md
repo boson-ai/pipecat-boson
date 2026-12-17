@@ -210,6 +210,9 @@ and registers the handlers for the Higgs Realtime session, while
 `LLMContext` keeps the tool definitions with the conversation state. After the
 function completes, Higgs Realtime continues the response with its result.
 
+Tools given only to the context reach Higgs Realtime with the first context
+frame. If the caller speaks first, the reply to that first turn has no tools.
+
 ### Time out or cancel a slow call
 
 On an asynchronous model such as `higgs-realtime-1.5`, the model keeps talking
