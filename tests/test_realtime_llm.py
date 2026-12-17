@@ -1907,6 +1907,70 @@ async def test_terminal_session_event_notifies_application_handler(terminal_even
     assert calls[0][1][0] == terminal_event_type
 
 
+@pytest.mark.asyncio
+async def test_idle_timeout_reply_is_saved_and_reported_to_the_application():
+    # With idle_timeout_ms, Boson answers a quiet caller itself: timeout_triggered, an empty user item, then a reply.
+    service = PipelineBosonService(turn_detection={"type": "server_vad", "idle_timeout_ms": 5000})
+    context = LLMContext()
+    triggered, metrics = [], []
+
+    @service.event_handler("on_idle_timeout")
+    async def on_idle_timeout(service, item_id):
+        triggered.append(item_id)
+
+    async def start_ttfb_metrics(*args, **kwargs):
+        metrics.append("ttfb")
+
+    async def start_processing_metrics(*args, **kwargs):
+        metrics.append("processing")
+
+    service.start_ttfb_metrics = start_ttfb_metrics
+    service.start_processing_metrics = start_processing_metrics
+
+    empty_item = {"id": "item_idle", "type": "message", "role": "user", "content": []}
+    async with running_pipeline(service, context):
+        await finish_last_response(service, "resp_greeting")
+        sent = len(service.sent)
+        metrics.clear()
+        for event in [
+            {
+                "type": "input_audio_buffer.timeout_triggered",
+                "item_id": "item_idle",
+                "audio_start_ms": 0,
+                "audio_end_ms": 0,
+            },
+            {"type": "input_audio_buffer.committed", "item_id": "item_idle", "previous_item_id": None},
+            {"type": "conversation.item.added", "item": empty_item},
+            {"type": "conversation.item.done", "item": empty_item},
+            {"type": "response.created", "response": {"id": "resp_idle"}},
+            {"type": "conversation.item.added", "item": {"id": "item_reply", "type": "message", "role": "assistant"}},
+            {
+                "type": "response.output_audio.delta",
+                "response_id": "resp_idle",
+                "item_id": "item_reply",
+                "content_index": 0,
+                "delta": "AAAA",
+            },
+            {
+                "type": "response.output_audio_transcript.delta",
+                "response_id": "resp_idle",
+                "item_id": "item_reply",
+                "delta": "Are you still there?",
+            },
+            {"type": "response.done", "response": {"id": "resp_idle", "status": "completed", "output": []}},
+        ]:
+            await service._dispatch_boson_server_event(event)
+        await wait_until(lambda: triggered and context.get_messages())
+
+    assert service.sent[0]["session"]["audio"]["input"]["turn_detection"]["idle_timeout_ms"] == 5000
+    assert triggered == ["item_idle"]
+    assert metrics == ["ttfb", "processing"]  # As after speech_stopped: nothing else times the server's reply.
+    assert [(message["role"], message["content"]) for message in context.get_messages()] == [
+        ("assistant", "Are you still there?")
+    ]
+    assert service.sent[sent:] == []
+
+
 def test_should_end_call_is_gone():
     # Boson's server no longer sends should_end_call (voice-chat#904), so a handler for it could never run.
     service = CapturingBosonRealtimeLLMService()
