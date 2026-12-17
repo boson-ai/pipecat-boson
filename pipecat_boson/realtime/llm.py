@@ -665,7 +665,7 @@ class BosonRealtimeLLMService(OpenAIRealtimeLLMService):
     async def _setup_conversation_if_needed(self, context: LLMContext | None = None) -> None:
         if not self._api_session_ready or not self._llm_needs_conversation_setup:
             return
-        context = context or self._context
+        context = context if context is not None else self._context
         if context is None:
             # The caller spoke first, with local turn detection: there is nothing to send yet.
             return
