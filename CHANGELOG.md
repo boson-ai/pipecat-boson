@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Support `pipecat-ai` 1.19; the cap moves from `<1.19` to `<1.20`.
+
 ## [0.3.1] - 2026-12-17
 
 ### Added
